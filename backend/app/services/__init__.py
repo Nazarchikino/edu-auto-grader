@@ -19,6 +19,7 @@ from app.services.quiz_service import (
     format_cooldown_remaining,
     get_quiz_pass_threshold_percent,
     resolve_student_variant,
+    select_quiz_questions_for_attempt,
 )
 from app.services.retention_service import (
     RETENTION_ADVISORY_LOCK_ID,
@@ -109,6 +110,7 @@ __all__ = [
     "run_periodic_retention_cleanup",
     "run_retention_cleanup_once",
     "sanitize_spreadsheet_text",
+    "select_quiz_questions_for_attempt",
     "serialize_practical_teacher",
     "serialize_submission",
     "ukrainian_sort_key",

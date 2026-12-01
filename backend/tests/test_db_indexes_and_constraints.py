@@ -547,6 +547,12 @@ async def test_schema_indexes_constraints_and_alembic_0004_backfill(
         c.name for c in Base.metadata.tables[Module.__tablename__].constraints
     }
     assert "uq_modules_course_order_index" in module_constraints
+    assert "ck_modules_quiz_sample_size_positive" in module_constraints
+
+    quiz_constraints = {
+        c.name for c in Base.metadata.tables[QuizQuestion.__tablename__].constraints
+    }
+    assert "ck_quiz_questions_question_type_valid" in quiz_constraints
 
     sqlite_indexes_res = await db_session.execute(
         text("SELECT name FROM sqlite_master WHERE type = 'index'")
@@ -659,4 +665,6 @@ async def test_all_alembic_revisions_fit_varchar_32_and_form_single_linear_chain
 
     heads = [rev for rev in revisions_to_parent if rev not in referenced_parents]
     assert root_count == 1, f"Очікувався 1 корінь міграцій, знайдено {root_count}."
-    assert len(heads) == 1, f"Очікувався рівно 1 Alembic head, знайдено {heads}."
+    assert heads == ["0007_quiz_multi_and_sample"], (
+        f"Очікувався рівно 1 Alembic head '0007_quiz_multi_and_sample', знайдено {heads}."
+    )

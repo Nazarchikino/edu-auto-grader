@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Enum,
     ForeignKey,
     Index,
@@ -114,6 +115,10 @@ class Module(Base):
             "order_index",
             name="uq_modules_course_order_index",
         ),
+        CheckConstraint(
+            "quiz_sample_size IS NULL OR quiz_sample_size >= 1",
+            name="ck_modules_quiz_sample_size_positive",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -137,6 +142,11 @@ class Module(Base):
     lecture_content: Mapped[str] = mapped_column(
         Text,
         nullable=False,
+    )
+    quiz_sample_size: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        default=None,
     )
 
     course: Mapped[Course] = relationship(
@@ -168,6 +178,10 @@ class QuizQuestion(Base):
     __tablename__ = "quiz_questions"
     __table_args__ = (
         Index("ix_quiz_questions_module_order", "module_id", "order_index"),
+        CheckConstraint(
+            "question_type IN ('single', 'multiple')",
+            name="ck_quiz_questions_question_type_valid",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -190,6 +204,12 @@ class QuizQuestion(Base):
         Text,
         nullable=False,
     )
+    question_type: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="single",
+        server_default="single",
+    )
     options: Mapped[list[str]] = mapped_column(
         JSONB,
         nullable=False,
@@ -198,11 +218,23 @@ class QuizQuestion(Base):
         SmallInteger,
         nullable=False,
     )
+    correct_option_indices: Mapped[list[int]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
 
     module: Mapped[Module] = relationship(
         "Module",
         back_populates="quiz_questions",
     )
+
+    def resolved_correct_option_indices(self) -> list[int]:
+        """Повертає відсортований список індексів правильних відповідей із fallback для legacy."""
+        if self.correct_option_indices:
+            return sorted({int(idx) for idx in self.correct_option_indices})
+        return [int(self.correct_option_index)]
 
 
 class Practical(Base):

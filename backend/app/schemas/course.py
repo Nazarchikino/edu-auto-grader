@@ -2,6 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -14,6 +15,78 @@ from pydantic import (
 
 from app.models.course import CourseSlug, PracticalFormat
 from app.schemas.grading import GradingRule
+
+QuizQuestionType = Literal["single", "multiple"]
+
+
+def normalize_quiz_correct_options(
+    *,
+    question_type: QuizQuestionType,
+    options_count: int,
+    correct_option_index: int | None,
+    correct_option_indices: Sequence[int] | None,
+) -> tuple[int, list[int]]:
+    """Валідує й нормалізує правильні індекси відповіді для single та multiple питань."""
+    if correct_option_indices is not None:
+        if any(idx < 0 or idx >= options_count for idx in correct_option_indices):
+            raise ValueError(
+                "Індекс правильної відповіді виходить за межі списку варіантів."
+            )
+        normalized = sorted({int(idx) for idx in correct_option_indices})
+        if question_type == "single":
+            if len(normalized) != 1:
+                raise ValueError(
+                    "Для питання типу 'single' необхідно вказати рівно одну правильну відповідь."
+                )
+            if correct_option_index is not None:
+                if correct_option_index < 0 or correct_option_index >= options_count:
+                    raise ValueError(
+                        "Індекс правильної відповіді виходить за межі списку варіантів."
+                    )
+                if correct_option_index != normalized[0]:
+                    raise ValueError(
+                        "correct_option_index не узгоджується з correct_option_indices."
+                    )
+            return normalized[0], normalized
+
+        if len(normalized) < 2:
+            raise ValueError(
+                "Для питання з множинним вибором ('multiple') необхідно вказати щонайменше "
+                "2 правильні відповіді; для однієї відповіді оберіть тип 'single'."
+            )
+        if correct_option_index is not None:
+            if correct_option_index < 0 or correct_option_index >= options_count:
+                raise ValueError(
+                    "Індекс правильної відповіді виходить за межі списку варіантів."
+                )
+            if correct_option_index not in normalized:
+                raise ValueError(
+                    "correct_option_index має входити до списку correct_option_indices."
+                )
+        return normalized[0], normalized
+
+    if question_type == "multiple":
+        raise ValueError(
+            "Для питання з множинним вибором ('multiple') необхідно передати "
+            "correct_option_indices щонайменше з 2 індексів; "
+            "для однієї відповіді оберіть тип 'single'."
+        )
+    if correct_option_index is None:
+        raise ValueError(
+            "Необхідно вказати correct_option_index або correct_option_indices."
+        )
+    if correct_option_index < 0 or correct_option_index >= options_count:
+        raise ValueError(
+            "Індекс правильної відповіді виходить за межі списку варіантів."
+        )
+    return int(correct_option_index), [int(correct_option_index)]
+
+
+def coerce_quiz_question_type(raw_type: str) -> QuizQuestionType:
+    """Перетворює збережене в БД значення question_type у типізований Literal."""
+    if raw_type == "multiple":
+        return "multiple"
+    return "single"
 
 
 def calculate_practical_score_breakdown(
@@ -43,7 +116,39 @@ class QuizQuestionCreate(BaseModel):
 
     question_text: str = Field(..., min_length=1)
     options: list[str] = Field(..., min_length=2)
-    correct_option_index: int = Field(..., ge=0)
+    question_type: QuizQuestionType = "single"
+    correct_option_index: int | None = Field(default=None, ge=0)
+    correct_option_indices: list[int] | None = None
+
+    @field_validator("question_text", mode="after")
+    @classmethod
+    def _validate_question_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Текст тестового питання не може бути порожнім.")
+        return cleaned
+
+    @field_validator("options", mode="after")
+    @classmethod
+    def _validate_options(cls, value: list[str]) -> list[str]:
+        cleaned = [option.strip() for option in value]
+        if len(cleaned) < 2 or any(not option for option in cleaned):
+            raise ValueError(
+                "Необхідно вказати щонайменше 2 непорожні варіанти відповіді."
+            )
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_and_normalize_correct_options(self) -> "QuizQuestionCreate":
+        primary_idx, normalized_indices = normalize_quiz_correct_options(
+            question_type=self.question_type,
+            options_count=len(self.options),
+            correct_option_index=self.correct_option_index,
+            correct_option_indices=self.correct_option_indices,
+        )
+        self.correct_option_index = primary_idx
+        self.correct_option_indices = normalized_indices
+        return self
 
 
 class QuizQuestionUpdate(BaseModel):
@@ -53,7 +158,9 @@ class QuizQuestionUpdate(BaseModel):
 
     question_text: str | None = Field(default=None, min_length=1)
     options: list[str] | None = Field(default=None, min_length=2)
+    question_type: QuizQuestionType | None = None
     correct_option_index: int | None = Field(default=None, ge=0)
+    correct_option_indices: list[int] | None = None
 
     @field_validator("question_text", mode="after")
     @classmethod
@@ -77,6 +184,20 @@ class QuizQuestionUpdate(BaseModel):
             )
         return cleaned
 
+    @field_validator("correct_option_indices", mode="after")
+    @classmethod
+    def _validate_correct_option_indices(
+        cls,
+        value: list[int] | None,
+    ) -> list[int] | None:
+        if value is None:
+            return None
+        if len(value) == 0:
+            raise ValueError("Необхідно вказати щонайменше одну правильну відповідь.")
+        if any(idx < 0 for idx in value):
+            raise ValueError("Індекси правильних відповідей не можуть бути від'ємними.")
+        return sorted({int(idx) for idx in value})
+
     @model_validator(mode="after")
     def _validate_correct_option_index(self) -> "QuizQuestionUpdate":
         if (
@@ -87,11 +208,40 @@ class QuizQuestionUpdate(BaseModel):
             raise ValueError(
                 "Індекс правильної відповіді виходить за межі списку варіантів."
             )
+        if (
+            self.options is not None
+            and self.correct_option_indices is not None
+            and any(idx >= len(self.options) for idx in self.correct_option_indices)
+        ):
+            raise ValueError(
+                "Індекс правильної відповіді виходить за межі списку варіантів."
+            )
+        if self.question_type == "single" and self.correct_option_indices is not None:
+            if len(self.correct_option_indices) != 1:
+                raise ValueError(
+                    "Для питання типу 'single' необхідно вказати рівно одну правильну відповідь."
+                )
+            if (
+                self.correct_option_index is not None
+                and self.correct_option_indices[0] != self.correct_option_index
+            ):
+                raise ValueError(
+                    "correct_option_index не узгоджується з correct_option_indices."
+                )
+        if (
+            self.question_type == "multiple"
+            and self.correct_option_indices is not None
+            and len(self.correct_option_indices) < 2
+        ):
+            raise ValueError(
+                "Для питання з множинним вибором ('multiple') необхідно вказати щонайменше "
+                "2 правильні відповіді; для однієї відповіді оберіть тип 'single'."
+            )
         return self
 
 
 class QuizQuestionRead(BaseModel):
-    """Публічне представлення питання тесту-допуску для студента (без правильної відповіді)."""
+    """Публічне представлення питання тесту-допуску для студента (без правильних відповідей)."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -99,12 +249,17 @@ class QuizQuestionRead(BaseModel):
     module_id: uuid.UUID
     question_text: str
     options: list[str]
+    question_type: QuizQuestionType = "single"
+
+
+QuizQuestionStudentRead = QuizQuestionRead
 
 
 class QuizQuestionTeacherRead(QuizQuestionRead):
-    """Повне представлення тестового питання для викладача з індексом правильної відповіді."""
+    """Повне представлення тестового питання для викладача з індексами правильних відповідей."""
 
     correct_option_index: int = Field(..., ge=0)
+    correct_option_indices: list[int] = Field(default_factory=list)
 
 
 class QuizAnswerItem(BaseModel):
@@ -113,7 +268,43 @@ class QuizAnswerItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question_id: uuid.UUID
-    selected_option_index: int = Field(..., ge=0)
+    selected_option_index: int | None = Field(default=None, ge=0)
+    selected_option_indices: list[int] | None = None
+
+    @model_validator(mode="after")
+    def _validate_and_normalize_selected_options(self) -> "QuizAnswerItem":
+        if self.selected_option_indices is not None:
+            if len(self.selected_option_indices) == 0:
+                raise ValueError(
+                    "Необхідно обрати щонайменше один варіант відповіді."
+                )
+            if any(idx < 0 for idx in self.selected_option_indices):
+                raise ValueError(
+                    "Індекси обраних варіантів відповіді не можуть бути від'ємними."
+                )
+            normalized = sorted({int(idx) for idx in self.selected_option_indices})
+            if (
+                self.selected_option_index is not None
+                and self.selected_option_index not in normalized
+            ):
+                raise ValueError(
+                    "selected_option_index не узгоджується зі списком selected_option_indices."
+                )
+            self.selected_option_indices = normalized
+            self.selected_option_index = normalized[0]
+            return self
+
+        if self.selected_option_index is not None:
+            self.selected_option_indices = [int(self.selected_option_index)]
+            return self
+
+        raise ValueError(
+            "Необхідно передати selected_option_index або непорожній "
+            "список selected_option_indices."
+        )
+
+
+QuizAnswerSubmit = QuizAnswerItem
 
 
 class QuizSubmitRequest(BaseModel):
@@ -310,6 +501,7 @@ class ModuleCreate(BaseModel):
     order_index: int = Field(..., ge=1)
     title: str = Field(..., min_length=1, max_length=255)
     lecture_content: str = Field(..., min_length=1)
+    quiz_sample_size: int | None = Field(default=None, ge=1)
 
 
 class ModuleUpdate(BaseModel):
@@ -320,6 +512,7 @@ class ModuleUpdate(BaseModel):
     order_index: int | None = Field(default=None, ge=1)
     title: str | None = Field(default=None, min_length=1, max_length=255)
     lecture_content: str | None = Field(default=None, min_length=1)
+    quiz_sample_size: int | None = Field(default=None, ge=1)
 
 
 class ModuleReorderRequest(BaseModel):
@@ -350,6 +543,7 @@ class ModuleSummaryRead(BaseModel):
     course_id: uuid.UUID
     order_index: int
     title: str
+    quiz_sample_size: int | None = Field(default=None, ge=1)
     quiz_passed: bool = False
     best_quiz_score: float | None = None
     practical_id: uuid.UUID | None = None
@@ -369,6 +563,8 @@ class ModuleDetailRead(BaseModel):
     order_index: int
     title: str
     lecture_content: str
+    quiz_sample_size: int | None = Field(default=None, ge=1)
+    total_quiz_questions_count: int = Field(default=0, ge=0)
     quiz_questions: list[QuizQuestionRead] = Field(default_factory=list)
     quiz_passed: bool = False
     best_quiz_score: float | None = None

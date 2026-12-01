@@ -139,13 +139,17 @@ edu-auto-grader/
    * `order_index`: `SMALLINT` (NOT NULL)
    * `title`: `VARCHAR(255)` (NOT NULL)
    * `lecture_content`: `TEXT` (NOT NULL — Markdown/HTML текст лекції)
+   * `quiz_sample_size`: `INTEGER` (NULLABLE, `CHECK (quiz_sample_size IS NULL OR quiz_sample_size >= 1)` — розмір випадкової вибірки `K` питань банку модуля на спробу; `NULL` або `>=` кількості питань означає видачу всіх питань)
 
 5. **`quiz_questions`**
    * `id`: `UUID` (PK)
    * `module_id`: `UUID` (FK -> `modules.id`, NOT NULL, `ON DELETE CASCADE`)
+   * `order_index`: `INTEGER` (NOT NULL, DEFAULT `0`)
    * `question_text`: `TEXT` (NOT NULL)
+   * `question_type`: `VARCHAR(20)` (NOT NULL, DEFAULT `'single'`, `CHECK (question_type IN ('single', 'multiple'))`)
    * `options`: `JSONB` (NOT NULL — масив рядків `["Варіант 1", "Варіант 2", ...]`)
-   * `correct_option_index`: `SMALLINT` (NOT NULL)
+   * `correct_option_index`: `SMALLINT` (NOT NULL — індекс правильної відповіді для `single` або найменший правильний індекс для `multiple` для зворотної сумісності)
+   * `correct_option_indices`: `JSONB` (NOT NULL, DEFAULT `'[]'::jsonb` — відсортований масив індексів правильних відповідей)
 
 6. **`quiz_attempts`**
    * `id`: `UUID` (PK)

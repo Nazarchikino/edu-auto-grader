@@ -972,7 +972,7 @@ export function ModuleViewPage({
   const [previewVariant, setPreviewVariant] = useState<number>(1);
   const [simulateQuizPassed, setSimulateQuizPassed] = useState<boolean>(true);
   const [selectedAnswers, setSelectedAnswers] = useState<
-    Record<string, number>
+    Record<string, number[]>
   >({});
   const [lastQuizResult, setLastQuizResult] =
     useState<QuizSubmitResponse | null>(null);
@@ -1127,7 +1127,10 @@ export function ModuleViewPage({
       return;
     }
     const signature = `${module.id}|${shuffleSeed}|${module.quiz_questions
-      .map((question) => `${question.id}:${question.options.join("\u001f")}`)
+      .map(
+        (question) =>
+          `${question.id}:${question.question_type}:${question.options.join("\u001f")}`
+      )
       .join("\u001e")}`;
     if (lastShuffledSignatureRef.current === signature) {
       return;
@@ -1135,10 +1138,28 @@ export function ModuleViewPage({
     lastShuffledSignatureRef.current = signature;
 
     const nextShuffledMap: Record<string, ShuffledQuizOption[]> = {};
+    const validQuestionIds = new Set<string>();
     for (const question of module.quiz_questions) {
       nextShuffledMap[question.id] = shuffleQuizOptions(question.options);
+      validQuestionIds.add(question.id);
     }
     setShuffledOptionsMap(nextShuffledMap);
+    setSelectedAnswers((prev) => {
+      const prevKeys = Object.keys(prev);
+      if (prevKeys.every((key) => validQuestionIds.has(key))) {
+        return prev;
+      }
+      const next: Record<string, number[]> = {};
+      for (const key of prevKeys) {
+        if (validQuestionIds.has(key)) {
+          const val = prev[key];
+          if (val !== undefined) {
+            next[key] = val;
+          }
+        }
+      }
+      return next;
+    });
   }, [module, shuffleSeed]);
 
   useEffect(() => {
@@ -1398,26 +1419,65 @@ export function ModuleViewPage({
     dryRunFileMutation.isPending;
 
   const totalQuestions = module?.quiz_questions.length ?? 0;
+  const totalBankQuestions =
+    module?.total_quiz_questions_count ?? totalQuestions;
+  const isRandomSampleActive =
+    module?.quiz_sample_size !== null &&
+    module?.quiz_sample_size !== undefined &&
+    totalQuestions > 0 &&
+    totalBankQuestions > totalQuestions;
+  const hasMultipleChoiceQuestions = useMemo(() => {
+    if (!module) {
+      return false;
+    }
+    return module.quiz_questions.some((q) => q.question_type === "multiple");
+  }, [module]);
+
   const answeredCount = useMemo(() => {
     if (!module) {
       return 0;
     }
     return module.quiz_questions.filter(
-      (q) => selectedAnswers[q.id] !== undefined
+      (q) => (selectedAnswers[q.id]?.length ?? 0) > 0
     ).length;
   }, [module, selectedAnswers]);
 
   const allQuestionsAnswered =
     totalQuestions > 0 && answeredCount === totalQuestions;
 
-  const handleSelectOption = (
+  const handleSelectSingleOption = (
     questionId: string,
     optionIndex: number
   ): void => {
     setSelectedAnswers((prev) => ({
       ...prev,
-      [questionId]: optionIndex,
+      [questionId]: [optionIndex],
     }));
+    if (quizError !== null) {
+      setQuizError(null);
+    }
+  };
+
+  const handleToggleMultipleOption = (
+    questionId: string,
+    optionIndex: number
+  ): void => {
+    setSelectedAnswers((prev) => {
+      const current = prev[questionId] ?? [];
+      const exists = current.includes(optionIndex);
+      const updated = exists
+        ? current.filter((idx) => idx !== optionIndex)
+        : [...current, optionIndex].sort((a, b) => a - b);
+      if (updated.length === 0) {
+        const next = { ...prev };
+        delete next[questionId];
+        return next;
+      }
+      return {
+        ...prev,
+        [questionId]: updated,
+      };
+    });
     if (quizError !== null) {
       setQuizError(null);
     }
@@ -1450,10 +1510,16 @@ export function ModuleViewPage({
       return;
     }
 
-    const answers: QuizAnswerItem[] = module.quiz_questions.map((question) => ({
-      question_id: question.id,
-      selected_option_index: selectedAnswers[question.id] ?? 0,
-    }));
+    const answers: QuizAnswerItem[] = module.quiz_questions.map((question) => {
+      const selectedIndices = [...(selectedAnswers[question.id] ?? [])].sort(
+        (a, b) => a - b
+      );
+      return {
+        question_id: question.id,
+        selected_option_indices: selectedIndices,
+        selected_option_index: selectedIndices[0] ?? 0,
+      };
+    });
 
     submitQuizMutation.mutate({ answers });
   };
@@ -1922,7 +1988,10 @@ export function ModuleViewPage({
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Крок 2 • {totalQuestions} питань
+                Крок 2 •{" "}
+                {isRandomSampleActive
+                  ? `${totalQuestions} із ${totalBankQuestions} питань`
+                  : `${totalQuestions} питань`}
               </p>
               <p className="truncate text-sm font-semibold">
                 {hasPractical ? "Тест-допуск (≥ 70%)" : "Тест самоперевірки"}
@@ -2127,7 +2196,9 @@ export function ModuleViewPage({
                 <p className="mt-1 text-xs text-slate-600">
                   {hasPractical ? (
                     <>
-                      Оберіть одну правильну відповідь для кожного питання.
+                      {hasMultipleChoiceQuestions
+                        ? "Дайте відповідь на кожне питання (для питань із множинним вибором позначте всі правильні варіанти)."
+                        : "Оберіть одну правильну відповідь для кожного питання."}{" "}
                       Прохідний бал для відкриття індивідуального варіанта —{" "}
                       <span className="font-semibold text-slate-900">
                         ≥ 70%
@@ -2136,9 +2207,9 @@ export function ModuleViewPage({
                     </>
                   ) : (
                     <>
-                      Оберіть одну правильну відповідь для кожного питання, щоб
-                      перевірити засвоєння теоретичного матеріалу (цільовий
-                      рівень —{" "}
+                      {hasMultipleChoiceQuestions
+                        ? "Дайте відповідь на кожне питання (для питань із множинним вибором позначте всі правильні варіанти), щоб перевірити засвоєння теоретичного матеріалу (цільовий рівень — "
+                        : "Оберіть одну правильну відповідь для кожного питання, щоб перевірити засвоєння теоретичного матеріалу (цільовий рівень — "}
                       <span className="font-semibold text-slate-900">
                         ≥ 70%
                       </span>
@@ -2146,6 +2217,15 @@ export function ModuleViewPage({
                     </>
                   )}
                 </p>
+                {isRandomSampleActive && (
+                  <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-[11px] font-semibold text-indigo-800">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                    <span>
+                      Випадкова вибірка: {totalQuestions} із {totalBankQuestions}{" "}
+                      питань банку
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -2235,7 +2315,8 @@ export function ModuleViewPage({
 
                 <div className="space-y-5">
                   {module.quiz_questions.map((question, qIndex) => {
-                    const selectedIdx = selectedAnswers[question.id];
+                    const isMultiple = question.question_type === "multiple";
+                    const selectedIndices = selectedAnswers[question.id] ?? [];
                     const displayedOptions: ShuffledQuizOption[] =
                       shuffledOptionsMap[question.id] ??
                       question.options.map((text, index) => ({
@@ -2255,19 +2336,26 @@ export function ModuleViewPage({
                           <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
                             {qIndex + 1}
                           </span>
-                          <div className="min-w-0 flex-1 font-medium text-slate-900">
+                          <div className="min-w-0 flex-1 space-y-1.5 font-medium text-slate-900">
                             <MarkdownRenderer
                               content={question.question_text}
                               compact
                               className="text-slate-900"
                             />
+                            {isMultiple && (
+                              <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                                <ListChecks className="h-3.5 w-3.5 shrink-0" />
+                                <span>Оберіть усі правильні варіанти</span>
+                              </span>
+                            )}
                           </div>
                         </div>
 
                         <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                           {displayedOptions.map((option) => {
-                            const isSelected =
-                              selectedIdx === option.originalIndex;
+                            const isSelected = selectedIndices.includes(
+                              option.originalIndex
+                            );
                             const inputId = `q-${question.id}-opt-${option.originalIndex}`;
 
                             return (
@@ -2282,16 +2370,27 @@ export function ModuleViewPage({
                               >
                                 <input
                                   id={inputId}
-                                  type="radio"
-                                  name={`question-${question.id}`}
+                                  type={isMultiple ? "checkbox" : "radio"}
+                                  name={
+                                    isMultiple
+                                      ? `question-${question.id}-opt-${option.originalIndex}`
+                                      : `question-${question.id}`
+                                  }
                                   checked={isSelected}
                                   onChange={() =>
-                                    handleSelectOption(
-                                      question.id,
-                                      option.originalIndex
-                                    )
+                                    isMultiple
+                                      ? handleToggleMultipleOption(
+                                          question.id,
+                                          option.originalIndex
+                                        )
+                                      : handleSelectSingleOption(
+                                          question.id,
+                                          option.originalIndex
+                                        )
                                   }
-                                  className="h-4 w-4 shrink-0 border-slate-300 text-blue-600 focus:ring-blue-500"
+                                  className={`h-4 w-4 shrink-0 border-slate-300 text-blue-600 focus:ring-blue-500 ${
+                                    isMultiple ? "rounded" : ""
+                                  }`}
                                 />
                                 <span className="min-w-0 leading-snug">
                                   {renderInlineMarkdown(option.text, {
