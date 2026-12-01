@@ -92,6 +92,8 @@ class AcademicGroupCreate(AcademicGroupBase):
 
     model_config = ConfigDict(extra="forbid")
 
+    course_ids: list[uuid.UUID] | None = None
+
 
 class AcademicGroupUpdate(BaseModel):
     """Схема часткового оновлення академічної групи адміністратором."""
@@ -107,12 +109,24 @@ class AcademicGroupUpdate(BaseModel):
     )
 
 
+class GroupCourseAssignmentUpdate(BaseModel):
+    """Схема синхронізації списку курсів, призначених академічній групі."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
 class AcademicGroupRead(AcademicGroupBase):
     """Схема читання даних академічної групи."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    assigned_course_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
+GroupRead = AcademicGroupRead
 
 
 class UserBase(BaseModel):

@@ -188,7 +188,26 @@ edu-auto-grader/
    * `final_score`: `NUMERIC(5,2)` (NOT NULL)
    * `grading_report`: `JSONB` (NOT NULL — деталізація по кожному правилу)
    * `teacher_comment`: `TEXT` (NULLABLE)
+   * `is_late`: `BOOLEAN` (NOT NULL, DEFAULT `false` — фіксується при здачі після м'якого дедлайну `due_date`)
+   * `is_resubmission_locked`: `BOOLEAN` (NOT NULL, DEFAULT `false` — блокування повторних здач після затвердження оцінки викладачем)
    * `submitted_at`: `TIMESTAMPTZ` (DEFAULT `now()`)
+
+9. **`group_course_assignments`**
+   * `id`: `UUID` (PK)
+   * `group_id`: `UUID` (FK -> `academic_groups.id`, NOT NULL, `ON DELETE CASCADE`, INDEX)
+   * `course_id`: `UUID` (FK -> `courses.id`, NOT NULL, `ON DELETE CASCADE`, INDEX)
+   * `assigned_at`: `TIMESTAMPTZ` (NOT NULL, DEFAULT `now()`)
+   * `UNIQUE (group_id, course_id)` (`uq_group_course_assignment`)
+
+10. **`group_practical_deadlines`**
+    * `id`: `UUID` (PK)
+    * `group_id`: `UUID` (FK -> `academic_groups.id`, NOT NULL, `ON DELETE CASCADE`, INDEX)
+    * `practical_id`: `UUID` (FK -> `practicals.id`, NOT NULL, `ON DELETE CASCADE`, INDEX)
+    * `available_from`: `TIMESTAMPTZ` (NULLABLE — дата відкриття прийому роботи)
+    * `due_date`: `TIMESTAMPTZ` (NULLABLE — м'який дедлайн; здача дозволена з позначкою `is_late=true`)
+    * `hard_deadline`: `TIMESTAMPTZ` (NULLABLE — жорстке закриття прийому)
+    * `max_attempts`: `INTEGER` (NULLABLE, `CHECK (max_attempts IS NULL OR max_attempts >= 1)` — опційний ліміт спроб здачі)
+    * `UNIQUE (group_id, practical_id)` (`uq_group_practical_deadline`)
 
 ## 3. Контракти даних та модулів
 
@@ -251,8 +270,11 @@ class BaseGrader(ABC):
 | `POST` | `/auth/refresh` | Public | Оновлення пари JWT-токенів із перевіркою актуальності `token_version` (`tv`) |
 | `POST` | `/auth/change-password` | All Auth | Самостійна зміна пароля, скидання `must_change_password`, інкремент `token_version` та видача нової пари токенів |
 | `GET` | `/auth/me` | All Auth | Профіль поточного автентифікованого користувача |
-| `GET` | `/courses` | All Auth | Перелік 4 навчальних курсів та прогрес поточного користувача |
-| `GET` | `/courses/{course_id}` | All Auth | Детальна інформація про курс та список його модулів із прогресом |
+| `GET` | `/courses` | All Auth | Перелік навчальних курсів та прогрес користувача (для `student` — лише призначені його групі курси з `deadline_info`) |
+| `GET` | `/courses/{course_id}` | All Auth | Детальна інформація про курс та список його модулів із прогресом (із контролем призначення курсу групі для `student`) |
+| `GET` | `/courses/{course_id}/modules` | All Auth | Перелік модулів курсу з прогресом та `deadline_info` для студента (із перевіркою призначення курсу групі) |
+| `GET` | `/courses/{course_id}/groups/{group_id}/deadlines` | Teacher (owner) / Admin | Перелік групових дедлайнів та лімітів спроб усіх практичних робіт курсу |
+| `PUT` | `/courses/{course_id}/groups/{group_id}/deadlines` | Teacher (owner) / Admin | Пакетне збереження/оновлення (upsert) групових дедлайнів та лімітів спроб практичних робіт курсу |
 | `POST` | `/courses` | Teacher / Admin | Створення навчального курсу (у межах 4 фіксованих дисциплін `word`/`excel`/`access`/`html`) |
 | `PATCH` | `/courses/{course_id}` | Teacher (owner) / Admin | Оновлення назви, опису або (лише для `admin`) викладача курсу |
 | `GET` | `/modules/{module_id}` | All Auth | Отримання тексту лекції, питань тесту-допуску, cooldown і статусу доступу до практичної (опційно `?preview_variant=K` для перегляду модуля очима студента викладачем-власником або адміністратором) |
@@ -285,9 +307,10 @@ class BaseGrader(ABC):
 | `GET` | `/analytics/groups` | Teacher / Admin | Перелік академічних груп коледжу для електронного журналу й експорту |
 | `GET` | `/analytics/groups/{group_id}/journal` | Teacher / Admin | Зведена відомість успішності академічної групи (JSON) та статистика помилок по критеріях |
 | `GET` | `/analytics/groups/{group_id}/export` | Teacher / Admin | Генерація відомості успішності у форматі `.xlsx` або `.pdf` |
-| `GET` | `/admin/groups` | Admin | Перелік усіх академічних груп |
-| `POST` | `/admin/groups` | Admin | Створення нової академічної групи (`course_year` у межах `1..4`) |
+| `GET` | `/admin/groups` | Admin | Перелік усіх академічних груп разом із `assigned_course_ids` |
+| `POST` | `/admin/groups` | Admin | Створення нової академічної групи (`course_year` у межах `1..4`, опційно з `course_ids`) |
 | `PATCH` | `/admin/groups/{group_id}` | Admin | Редагування шифру, спеціальності або курсу академічної групи |
+| `PUT` | `/admin/groups/{group_id}/courses` | Admin | Синхронізація списку навчальних курсів, призначених академічній групі (`GroupCourseAssignment`) |
 | `DELETE` | `/admin/groups/{group_id}` | Admin | Видалення академічної групи з відв'язкою студентів |
 | `GET` | `/admin/users` | Admin | Перелік облікових записів користувачів із фільтрацією (`role`, `group_id`, `search`) |
 | `POST` | `/admin/users` | Admin | Створення користувача (`student`, `teacher`, `admin`) |

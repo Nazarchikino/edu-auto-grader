@@ -14,7 +14,12 @@ from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from app.api.deps import ensure_course_owner_or_admin, get_db, require_role
+from app.api.deps import (
+    ensure_course_owner_or_admin,
+    ensure_student_course_assigned,
+    get_db,
+    require_role,
+)
 from app.core.config import settings
 from app.core.exceptions import DomainError, InvalidFileFormatError
 from app.core.upload_utils import read_upload_file_limited
@@ -870,19 +875,17 @@ async def delete_practical_template(
 )
 async def download_practical_template(
     practical_id: uuid.UUID,
-    _current_user: AllAuthUser,
+    current_user: AllAuthUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Віддає авторизованому користувачу файл-заготовку (шаблон) практичної роботи."""
-    result = await db.execute(select(Practical).where(Practical.id == practical_id))
-    practical = result.scalar_one_or_none()
-    if practical is None:
-        raise DomainError(
-            "Практичну роботу не знайдено.",
-            code="PRACTICAL_NOT_FOUND",
-            status_code=404,
-            context={"practical_id": str(practical_id)},
-        )
+    practical = await _load_practical_with_course_or_404(db, practical_id)
+    await ensure_student_course_assigned(
+        db,
+        current_user,
+        practical.module.course_id,
+        context={"practical_id": str(practical_id)},
+    )
 
     if practical.template_file_path is None or not practical.template_file_path.strip():
         raise DomainError(

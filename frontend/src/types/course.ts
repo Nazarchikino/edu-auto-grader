@@ -10,6 +10,53 @@ export const QUIZ_QUESTION_TYPES = ["single", "multiple"] as const;
 
 export type QuizQuestionType = (typeof QUIZ_QUESTION_TYPES)[number];
 
+export const PRACTICAL_DEADLINE_STATUSES = [
+  "open",
+  "not_opened",
+  "late_allowed",
+  "closed",
+  "locked_by_teacher",
+  "attempts_exhausted",
+] as const;
+
+export type PracticalDeadlineStatus =
+  (typeof PRACTICAL_DEADLINE_STATUSES)[number];
+
+export interface StudentDeadlineInfoRead {
+  available_from: string | null;
+  due_date: string | null;
+  hard_deadline: string | null;
+  max_attempts: number | null;
+  attempts_used: number;
+  is_resubmission_locked: boolean;
+  can_submit: boolean;
+  status: PracticalDeadlineStatus;
+  status_message: string | null;
+}
+
+export interface GroupPracticalDeadlineItemRead {
+  practical_id: string;
+  module_order_index: number;
+  module_title: string;
+  practical_title: string;
+  available_from: string | null;
+  due_date: string | null;
+  hard_deadline: string | null;
+  max_attempts: number | null;
+}
+
+export interface GroupPracticalDeadlineUpsertItem {
+  practical_id: string;
+  available_from?: string | null;
+  due_date?: string | null;
+  hard_deadline?: string | null;
+  max_attempts?: number | null;
+}
+
+export interface GroupPracticalDeadlinesUpdateRequest {
+  deadlines: GroupPracticalDeadlineUpsertItem[];
+}
+
 export interface QuizQuestionCreate {
   question_text: string;
   options: string[];
@@ -115,6 +162,7 @@ export interface PracticalSummaryRead {
   total_variants: number;
   variant?: PracticalVariant | null;
   grading_criteria: GradingCriterionPreviewRead[];
+  deadline_info?: StudentDeadlineInfoRead | null;
 }
 
 export interface PracticalStudentRead {
@@ -134,6 +182,7 @@ export interface PracticalStudentRead {
   total_variants: number;
   variant: PracticalVariant;
   grading_criteria: GradingCriterionPreviewRead[];
+  deadline_info?: StudentDeadlineInfoRead | null;
 }
 
 export interface PracticalTeacherRead {
@@ -190,6 +239,7 @@ export interface ModuleSummaryRead {
   practical_score: number | null;
   practical_max_score: number | null;
   practical_needs_rules_review: boolean;
+  deadline_info?: StudentDeadlineInfoRead | null;
 }
 
 export interface ModuleDetailRead {

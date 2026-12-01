@@ -7,14 +7,19 @@ import type {
 } from "./grading";
 
 export {
+  PRACTICAL_DEADLINE_STATUSES,
   QUIZ_QUESTION_TYPES,
   type CourseMediaUploadRead,
   type GradingCriterionPreviewRead,
+  type GroupPracticalDeadlineItemRead,
+  type GroupPracticalDeadlinesUpdateRequest,
+  type GroupPracticalDeadlineUpsertItem,
   type ModuleCreate,
   type ModuleDetailRead,
   type ModuleReorderRequest,
   type ModuleSummaryRead,
   type ModuleUpdate,
+  type PracticalDeadlineStatus,
   type PracticalStudentRead,
   type PracticalSummaryRead,
   type PracticalTeacherRead,
@@ -29,6 +34,7 @@ export {
   type QuizQuestionUpdate,
   type QuizSubmitRequest,
   type QuizSubmitResponse,
+  type StudentDeadlineInfoRead,
 } from "./course";
 export {
   GRADING_RULE_TYPES,
@@ -103,7 +109,9 @@ export interface AcademicGroupBase {
   course_year: AcademicCourseYear;
 }
 
-export type AcademicGroupCreate = AcademicGroupBase;
+export interface AcademicGroupCreate extends AcademicGroupBase {
+  course_ids?: string[] | null;
+}
 
 export interface AcademicGroupUpdate {
   code?: string | null;
@@ -111,8 +119,13 @@ export interface AcademicGroupUpdate {
   course_year?: AcademicCourseYear | null;
 }
 
+export interface GroupCourseAssignmentUpdate {
+  course_ids: string[];
+}
+
 export interface AcademicGroupRead extends AcademicGroupBase {
   id: string;
+  assigned_course_ids: string[];
 }
 
 export interface UserBase {
@@ -200,6 +213,7 @@ export interface ManualGradeUpdateRequest {
   final_score?: number | null;
   teacher_score_adjustment?: number | null;
   teacher_comment?: string | null;
+  lock_resubmission?: boolean;
 }
 
 export interface SubmissionRead {
@@ -224,6 +238,8 @@ export interface SubmissionRead {
   manual_bonus_max: number;
   grading_report: GradingReport;
   teacher_comment: string | null;
+  is_late: boolean;
+  is_resubmission_locked: boolean;
   submitted_at: string;
   is_file_available: boolean;
   file_expires_at: string | null;
@@ -244,6 +260,8 @@ export interface GroupJournalStudentCell {
   final_score: number | null;
   is_plagiarism_flagged: boolean;
   plagiarism_reason: string | null;
+  is_late: boolean;
+  is_resubmission_locked: boolean;
   submitted_at: string | null;
 }
 

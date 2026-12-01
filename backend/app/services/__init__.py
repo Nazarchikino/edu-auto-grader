@@ -1,3 +1,7 @@
+from app.services.deadline_service import (
+    evaluate_student_deadline_info,
+    fetch_student_deadline_info_map,
+)
 from app.services.export_service import (
     MAX_PRACTICALS_PER_PDF_PAGE,
     PDF_MEDIA_TYPE,
@@ -97,6 +101,8 @@ __all__ = [
     "delete_submission_file_safely_async",
     "delete_submission_files_for_paths",
     "delete_submission_files_for_paths_async",
+    "evaluate_student_deadline_info",
+    "fetch_student_deadline_info_map",
     "format_cooldown_remaining",
     "generate_temp_password",
     "get_quiz_pass_threshold_percent",

@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -6,6 +7,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    DateTime,
     Enum,
     ForeignKey,
     Index,
@@ -16,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -25,7 +28,7 @@ from app.core.database import Base
 
 if TYPE_CHECKING:
     from app.models.progress import QuizAttempt, Submission
-    from app.models.user import User
+    from app.models.user import AcademicGroup, User
 
 
 class CourseSlug(StrEnum):
@@ -101,6 +104,11 @@ class Course(Base):
         back_populates="course",
         cascade="all, delete-orphan",
         order_by="Module.order_index",
+    )
+    group_assignments: Mapped[list["GroupCourseAssignment"]] = relationship(
+        "GroupCourseAssignment",
+        back_populates="course",
+        cascade="all, delete-orphan",
     )
 
 
@@ -312,4 +320,115 @@ class Practical(Base):
         "Submission",
         back_populates="practical",
         cascade="all, delete-orphan",
+    )
+    group_deadlines: Mapped[list["GroupPracticalDeadline"]] = relationship(
+        "GroupPracticalDeadline",
+        back_populates="practical",
+        cascade="all, delete-orphan",
+    )
+
+
+class GroupCourseAssignment(Base):
+    """Призначення навчального курсу академічній групі (таблиця `group_course_assignments`)."""
+
+    __tablename__ = "group_course_assignments"
+    __table_args__ = (
+        UniqueConstraint(
+            "group_id",
+            "course_id",
+            name="uq_group_course_assignment",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("academic_groups.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    course_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("courses.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    group: Mapped["AcademicGroup"] = relationship(
+        "AcademicGroup",
+        back_populates="course_assignments",
+    )
+    course: Mapped[Course] = relationship(
+        "Course",
+        back_populates="group_assignments",
+    )
+
+
+class GroupPracticalDeadline(Base):
+    """Часові вікна, дедлайни та ліміт спроб практичної роботи для академічної групи."""
+
+    __tablename__ = "group_practical_deadlines"
+    __table_args__ = (
+        UniqueConstraint(
+            "group_id",
+            "practical_id",
+            name="uq_group_practical_deadline",
+        ),
+        CheckConstraint(
+            "max_attempts IS NULL OR max_attempts >= 1",
+            name="ck_gpd_max_attempts_pos",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("academic_groups.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    practical_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("practicals.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    available_from: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    due_date: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    hard_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    max_attempts: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    group: Mapped["AcademicGroup"] = relationship(
+        "AcademicGroup",
+        back_populates="practical_deadlines",
+    )
+    practical: Mapped[Practical] = relationship(
+        "Practical",
+        back_populates="group_deadlines",
     )

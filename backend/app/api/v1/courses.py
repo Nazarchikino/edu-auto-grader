@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import (
     ensure_course_owner_or_admin,
+    ensure_student_course_assigned,
     get_current_user,
     get_db,
     require_role,
@@ -24,17 +25,21 @@ from app.models.course import (
     ALLOWED_COURSE_SLUGS,
     MAX_COURSES_COUNT,
     Course,
+    GroupCourseAssignment,
+    GroupPracticalDeadline,
     Module,
     Practical,
     QuizQuestion,
 )
 from app.models.progress import QuizAttempt, Submission
-from app.models.user import User, UserRole
+from app.models.user import AcademicGroup, User, UserRole
 from app.schemas.course import (
     CourseCreate,
     CourseMediaUploadRead,
     CourseRead,
     CourseUpdate,
+    GroupPracticalDeadlineItemRead,
+    GroupPracticalDeadlinesUpdateRequest,
     ModuleCreate,
     ModuleDetailRead,
     ModuleReorderRequest,
@@ -52,10 +57,15 @@ from app.schemas.course import (
     QuizQuestionUpdate,
     QuizSubmitRequest,
     QuizSubmitResponse,
+    StudentDeadlineInfoRead,
     coerce_quiz_question_type,
     normalize_quiz_correct_options,
 )
 from app.schemas.grading import GradingRule
+from app.services.deadline_service import (
+    _ensure_utc,
+    fetch_student_deadline_info_map,
+)
 from app.services.quiz_service import (
     QuizService,
     build_student_grading_criteria,
@@ -180,6 +190,7 @@ def _serialize_course(
     passed_by_module: dict[uuid.UUID, bool],
     best_quiz_by_module: dict[uuid.UUID, float],
     best_practical_by_id: dict[uuid.UUID, float],
+    deadline_info_by_practical: dict[uuid.UUID, StudentDeadlineInfoRead] | None = None,
 ) -> CourseRead:
     """Формує CourseRead із розрахунком прогресу по модулях курсу."""
     ordered_modules = sorted(course.modules, key=lambda item: item.order_index)
@@ -205,6 +216,11 @@ def _serialize_course(
         practical_needs_rules_review = (
             practical.needs_rules_review if practical is not None else False
         )
+        deadline_info = (
+            deadline_info_by_practical.get(practical.id)
+            if practical is not None and deadline_info_by_practical is not None
+            else None
+        )
 
         if quiz_passed and (practical_id is None or practical_score is not None):
             completed_modules += 1
@@ -223,6 +239,7 @@ def _serialize_course(
                 practical_score=practical_score,
                 practical_max_score=practical_max_score,
                 practical_needs_rules_review=practical_needs_rules_review,
+                deadline_info=deadline_info,
             )
         )
 
@@ -431,6 +448,15 @@ async def _build_module_detail_read(
                 list_number=current_user.list_number,
             )
 
+        deadline_info: StudentDeadlineInfoRead | None = None
+        if not is_teacher_preview:
+            deadline_map = await fetch_student_deadline_info_map(
+                db,
+                student=current_user,
+                practical_ids=[module.practical.id],
+            )
+            deadline_info = deadline_map.get(module.practical.id)
+
         practical_summary = PracticalSummaryRead(
             id=module.practical.id,
             module_id=module.id,
@@ -458,6 +484,7 @@ async def _build_module_detail_read(
                 module.practical,
                 resolved_variant,
             ),
+            deadline_info=deadline_info,
         )
 
     quiz_questions_read = [
@@ -525,12 +552,92 @@ def _serialize_practical_teacher(practical: Practical) -> PracticalTeacherRead:
     )
 
 
+async def _ensure_group_exists_or_404(
+    db: AsyncSession,
+    group_id: uuid.UUID,
+) -> AcademicGroup:
+    """Перевіряє існування академічної групи або повертає 404."""
+    result = await db.execute(
+        select(AcademicGroup).where(AcademicGroup.id == group_id)
+    )
+    group = result.scalar_one_or_none()
+    if group is None:
+        raise DomainError(
+            "Академічну групу не знайдено.",
+            code="GROUP_NOT_FOUND",
+            status_code=404,
+            context={"group_id": str(group_id)},
+        )
+    return group
+
+
+async def _build_course_group_deadlines_response(
+    db: AsyncSession,
+    *,
+    course: Course,
+    group_id: uuid.UUID,
+) -> list[GroupPracticalDeadlineItemRead]:
+    """Формує впорядкований список дедлайнів усіх практичних робіт курсу для групи."""
+    ordered_modules = sorted(course.modules, key=lambda item: item.order_index)
+    practical_modules = [
+        mod for mod in ordered_modules if mod.practical is not None
+    ]
+    practical_ids = [
+        mod.practical.id
+        for mod in practical_modules
+        if mod.practical is not None
+    ]
+
+    deadlines_by_practical: dict[uuid.UUID, GroupPracticalDeadline] = {}
+    if practical_ids:
+        dl_result = await db.execute(
+            select(GroupPracticalDeadline).where(
+                GroupPracticalDeadline.group_id == group_id,
+                GroupPracticalDeadline.practical_id.in_(practical_ids),
+            )
+        )
+        for dl in dl_result.scalars().all():
+            deadlines_by_practical[dl.practical_id] = dl
+
+    items: list[GroupPracticalDeadlineItemRead] = []
+    for mod in practical_modules:
+        practical = mod.practical
+        if practical is None:
+            continue
+        dl_row = deadlines_by_practical.get(practical.id)
+        items.append(
+            GroupPracticalDeadlineItemRead(
+                practical_id=practical.id,
+                module_order_index=mod.order_index,
+                module_title=mod.title,
+                practical_title=practical.title,
+                available_from=(
+                    _ensure_utc(dl_row.available_from)
+                    if dl_row is not None and dl_row.available_from is not None
+                    else None
+                ),
+                due_date=(
+                    _ensure_utc(dl_row.due_date)
+                    if dl_row is not None and dl_row.due_date is not None
+                    else None
+                ),
+                hard_deadline=(
+                    _ensure_utc(dl_row.hard_deadline)
+                    if dl_row is not None and dl_row.hard_deadline is not None
+                    else None
+                ),
+                max_attempts=dl_row.max_attempts if dl_row is not None else None,
+            )
+        )
+    return items
+
+
 @router.get("/courses", response_model=list[CourseRead])
 async def list_courses(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[CourseRead]:
-    """Повертає перелік 4 навчальних курсів із прогресом поточного користувача."""
+    """Повертає перелік доступних навчальних курсів із прогресом поточного користувача."""
     stmt = (
         select(Course)
         .where(Course.slug.in_(ALLOWED_COURSE_SLUGS))
@@ -540,6 +647,14 @@ async def list_courses(
         )
         .order_by(Course.slug)
     )
+    if current_user.role == UserRole.STUDENT:
+        if current_user.group_id is None:
+            return []
+        assigned_subq = select(GroupCourseAssignment.course_id).where(
+            GroupCourseAssignment.group_id == current_user.group_id
+        )
+        stmt = stmt.where(Course.id.in_(assigned_subq))
+
     result = await db.execute(stmt)
     courses: Sequence[Course] = result.scalars().all()
 
@@ -547,12 +662,27 @@ async def list_courses(
         await _fetch_user_progress_maps(db, current_user.id)
     )
 
+    deadline_info_by_practical: dict[uuid.UUID, StudentDeadlineInfoRead] | None = None
+    if current_user.role == UserRole.STUDENT:
+        all_practical_ids = [
+            mod.practical.id
+            for course in courses
+            for mod in course.modules
+            if mod.practical is not None
+        ]
+        deadline_info_by_practical = await fetch_student_deadline_info_map(
+            db,
+            student=current_user,
+            practical_ids=all_practical_ids,
+        )
+
     return [
         _serialize_course(
             course,
             passed_by_module=passed_by_module,
             best_quiz_by_module=best_quiz_by_module,
             best_practical_by_id=best_practical_by_id,
+            deadline_info_by_practical=deadline_info_by_practical,
         )
         for course in courses
     ]
@@ -566,14 +696,165 @@ async def get_course(
 ) -> CourseRead:
     """Повертає детальну інформацію про курс та список його модулів із прогресом."""
     course = await _load_course_or_404(db, course_id)
+    await ensure_student_course_assigned(db, current_user, course.id)
     passed_by_module, best_quiz_by_module, best_practical_by_id = (
         await _fetch_user_progress_maps(db, current_user.id)
     )
+    deadline_info_by_practical: dict[uuid.UUID, StudentDeadlineInfoRead] | None = None
+    if current_user.role == UserRole.STUDENT:
+        practical_ids = [
+            mod.practical.id
+            for mod in course.modules
+            if mod.practical is not None
+        ]
+        deadline_info_by_practical = await fetch_student_deadline_info_map(
+            db,
+            student=current_user,
+            practical_ids=practical_ids,
+        )
     return _serialize_course(
         course,
         passed_by_module=passed_by_module,
         best_quiz_by_module=best_quiz_by_module,
         best_practical_by_id=best_practical_by_id,
+        deadline_info_by_practical=deadline_info_by_practical,
+    )
+
+
+@router.get("/courses/{course_id}/modules", response_model=list[ModuleSummaryRead])
+async def list_course_modules(
+    course_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[ModuleSummaryRead]:
+    """Повертає список модулів курсу з прогресом та груповими дедлайнами студента."""
+    course = await _load_course_or_404(db, course_id)
+    await ensure_student_course_assigned(db, current_user, course.id)
+    passed_by_module, best_quiz_by_module, best_practical_by_id = (
+        await _fetch_user_progress_maps(db, current_user.id)
+    )
+    deadline_info_by_practical: dict[uuid.UUID, StudentDeadlineInfoRead] | None = None
+    if current_user.role == UserRole.STUDENT:
+        practical_ids = [
+            mod.practical.id
+            for mod in course.modules
+            if mod.practical is not None
+        ]
+        deadline_info_by_practical = await fetch_student_deadline_info_map(
+            db,
+            student=current_user,
+            practical_ids=practical_ids,
+        )
+    serialized = _serialize_course(
+        course,
+        passed_by_module=passed_by_module,
+        best_quiz_by_module=best_quiz_by_module,
+        best_practical_by_id=best_practical_by_id,
+        deadline_info_by_practical=deadline_info_by_practical,
+    )
+    return serialized.modules
+
+
+@router.get(
+    "/courses/{course_id}/groups/{group_id}/deadlines",
+    response_model=list[GroupPracticalDeadlineItemRead],
+)
+async def get_course_group_deadlines(
+    course_id: uuid.UUID,
+    group_id: uuid.UUID,
+    current_user: TeacherOrAdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[GroupPracticalDeadlineItemRead]:
+    """Повертає налаштування дедлайнів усіх практичних робіт курсу для академічної групи."""
+    course = await _load_course_or_404(db, course_id)
+    ensure_course_owner_or_admin(course, current_user)
+    await _ensure_group_exists_or_404(db, group_id)
+    return await _build_course_group_deadlines_response(
+        db,
+        course=course,
+        group_id=group_id,
+    )
+
+
+@router.put(
+    "/courses/{course_id}/groups/{group_id}/deadlines",
+    response_model=list[GroupPracticalDeadlineItemRead],
+)
+async def upsert_course_group_deadlines(
+    course_id: uuid.UUID,
+    group_id: uuid.UUID,
+    payload: GroupPracticalDeadlinesUpdateRequest,
+    current_user: TeacherOrAdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[GroupPracticalDeadlineItemRead]:
+    """Зберігає (upsert) часові вікна, дедлайни та ліміти спроб практичних курсу для групи."""
+    course = await _load_course_or_404(db, course_id)
+    ensure_course_owner_or_admin(course, current_user)
+    await _ensure_group_exists_or_404(db, group_id)
+
+    course_practical_ids = {
+        mod.practical.id
+        for mod in course.modules
+        if mod.practical is not None
+    }
+    for item in payload.deadlines:
+        if item.practical_id not in course_practical_ids:
+            raise DomainError(
+                "Практична робота не належить до вказаного навчального курсу.",
+                code="PRACTICAL_NOT_IN_COURSE",
+                status_code=422,
+                context={
+                    "course_id": str(course_id),
+                    "practical_id": str(item.practical_id),
+                },
+            )
+
+    existing_by_practical: dict[uuid.UUID, GroupPracticalDeadline] = {}
+    if course_practical_ids:
+        existing_result = await db.execute(
+            select(GroupPracticalDeadline).where(
+                GroupPracticalDeadline.group_id == group_id,
+                GroupPracticalDeadline.practical_id.in_(list(course_practical_ids)),
+            )
+        )
+        for row in existing_result.scalars().all():
+            existing_by_practical[row.practical_id] = row
+
+    for item in payload.deadlines:
+        existing_row = existing_by_practical.get(item.practical_id)
+        is_all_empty = (
+            item.available_from is None
+            and item.due_date is None
+            and item.hard_deadline is None
+            and item.max_attempts is None
+        )
+        if is_all_empty:
+            if existing_row is not None:
+                await db.delete(existing_row)
+            continue
+
+        if existing_row is not None:
+            existing_row.available_from = item.available_from
+            existing_row.due_date = item.due_date
+            existing_row.hard_deadline = item.hard_deadline
+            existing_row.max_attempts = item.max_attempts
+        else:
+            db.add(
+                GroupPracticalDeadline(
+                    group_id=group_id,
+                    practical_id=item.practical_id,
+                    available_from=item.available_from,
+                    due_date=item.due_date,
+                    hard_deadline=item.hard_deadline,
+                    max_attempts=item.max_attempts,
+                )
+            )
+
+    await db.commit()
+    return await _build_course_group_deadlines_response(
+        db,
+        course=course,
+        group_id=group_id,
     )
 
 
@@ -702,6 +983,13 @@ async def get_module(
         ensure_course_owner_or_admin(
             module.course,
             current_user,
+            context={"module_id": str(module_id)},
+        )
+    else:
+        await ensure_student_course_assigned(
+            db,
+            current_user,
+            module.course_id,
             context={"module_id": str(module_id)},
         )
     effective_preview_variant = (

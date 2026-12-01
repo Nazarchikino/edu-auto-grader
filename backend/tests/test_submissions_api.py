@@ -1360,6 +1360,7 @@ async def test_best_score_unified_across_student_progress_and_group_journal_expo
         json={
             "final_score": 8.5,
             "teacher_comment": "Зараховано основну версію після захисту.",
+            "lock_resubmission": False,
         },
     )
     assert adjust_resp.status_code == 200

@@ -8,7 +8,9 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from app.api.deps import ensure_student_course_assigned
 from app.core.config import settings
 from app.core.exceptions import DomainError, QuizNotPassedError
 from app.graders.base import format_student_criterion_description
@@ -23,6 +25,7 @@ from app.schemas.course import (
     QuizSubmitResponse,
 )
 from app.schemas.grading import GradingRule
+from app.services.deadline_service import fetch_student_deadline_info_map
 
 
 def get_quiz_pass_threshold_percent() -> Decimal:
@@ -322,6 +325,13 @@ class QuizService:
                 context={"module_id": str(module_id)},
             )
 
+        await ensure_student_course_assigned(
+            self._db,
+            student,
+            module.course_id,
+            context={"module_id": str(module_id)},
+        )
+
         questions_stmt = (
             select(QuizQuestion)
             .where(QuizQuestion.module_id == module.id)
@@ -487,7 +497,11 @@ class QuizService:
         practical_id: uuid.UUID,
     ) -> PracticalStudentRead:
         """Повертає умову практичної роботи та індивідуальний варіант студента."""
-        stmt = select(Practical).where(Practical.id == practical_id)
+        stmt = (
+            select(Practical)
+            .options(selectinload(Practical.module))
+            .where(Practical.id == practical_id)
+        )
         result = await self._db.execute(stmt)
         practical = result.scalar_one_or_none()
         if practical is None:
@@ -497,6 +511,13 @@ class QuizService:
                 status_code=404,
                 context={"practical_id": str(practical_id)},
             )
+
+        await ensure_student_course_assigned(
+            self._db,
+            student,
+            practical.module.course_id,
+            context={"practical_id": str(practical_id)},
+        )
 
         await self.ensure_quiz_passed(
             student_id=student.id,
@@ -508,6 +529,11 @@ class QuizService:
             list_number=student.list_number,
         )
         total_variants = max(1, len(practical.variants))
+        deadline_map = await fetch_student_deadline_info_map(
+            self._db,
+            student=student,
+            practical_ids=[practical.id],
+        )
 
         return PracticalStudentRead(
             id=practical.id,
@@ -528,6 +554,7 @@ class QuizService:
             total_variants=total_variants,
             variant=variant,
             grading_criteria=build_student_grading_criteria(practical, variant),
+            deadline_info=deadline_map.get(practical.id),
         )
 
 

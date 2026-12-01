@@ -1,6 +1,8 @@
 from app.models.course import (
     Course,
     CourseSlug,
+    GroupCourseAssignment,
+    GroupPracticalDeadline,
     Module,
     Practical,
     PracticalFormat,
@@ -13,6 +15,8 @@ __all__ = [
     "AcademicGroup",
     "Course",
     "CourseSlug",
+    "GroupCourseAssignment",
+    "GroupPracticalDeadline",
     "Module",
     "Practical",
     "PracticalFormat",

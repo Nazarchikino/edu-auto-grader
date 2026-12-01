@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
@@ -19,6 +20,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+
+if TYPE_CHECKING:
+    from app.models.course import GroupCourseAssignment, GroupPracticalDeadline
 
 MIN_COURSE_YEAR: int = 1
 MAX_COURSE_YEAR: int = 4
@@ -72,6 +76,23 @@ class AcademicGroup(Base):
         "User",
         back_populates="group",
     )
+    course_assignments: Mapped[list["GroupCourseAssignment"]] = relationship(
+        "GroupCourseAssignment",
+        back_populates="group",
+        cascade="all, delete-orphan",
+    )
+    practical_deadlines: Mapped[list["GroupPracticalDeadline"]] = relationship(
+        "GroupPracticalDeadline",
+        back_populates="group",
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def assigned_course_ids(self) -> list[uuid.UUID]:
+        """Повертає список ID призначених курсів, якщо зв'язок завантажено."""
+        if "course_assignments" not in self.__dict__:
+            return []
+        return [assignment.course_id for assignment in self.course_assignments]
 
 
 class User(Base):
