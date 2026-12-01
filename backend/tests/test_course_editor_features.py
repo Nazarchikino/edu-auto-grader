@@ -602,3 +602,143 @@ async def test_practical_template_lifecycle_student_download_unmodified_reject_a
     )
     assert del_mod_resp.status_code == 204
     assert not mod_delete_tpl_path.exists()
+
+
+async def test_teacher_multiple_choice_quiz_crud_and_module_sample_size(
+    async_client: AsyncClient,
+    db_session: SqliteAsyncSessionAdapter,
+) -> None:
+    """Перевіряє CRUD викладача для multiple-питань (POST/PATCH) та quiz_sample_size модуля."""
+    teacher = await _get_user_by_email(db_session, "teacher@kpefk.lcloud.in.ua")
+    teacher_headers = make_auth_headers(teacher.id, teacher.role)
+    excel_course = await _get_course_by_slug(db_session, CourseSlug.EXCEL)
+
+    # 1. Створення модуля з quiz_sample_size=2 (і відхилення <= 0 з 422)
+    invalid_mod = await async_client.post(
+        f"/api/v1/courses/{excel_course.id}/modules",
+        headers=teacher_headers,
+        json={
+            "order_index": 91,
+            "title": "Некоректна вибірка",
+            "lecture_content": "Конспект",
+            "quiz_sample_size": 0,
+        },
+    )
+    assert invalid_mod.status_code == 422
+
+    created_mod_resp = await async_client.post(
+        f"/api/v1/courses/{excel_course.id}/modules",
+        headers=teacher_headers,
+        json={
+            "order_index": 91,
+            "title": "Модуль викладача з вибіркою",
+            "lecture_content": "Конспект лекції",
+            "quiz_sample_size": 2,
+        },
+    )
+    assert created_mod_resp.status_code == 201
+    created_mod = created_mod_resp.json()
+    module_id = created_mod["id"]
+    assert created_mod["quiz_sample_size"] == 2
+    assert created_mod["total_quiz_questions_count"] == 0
+
+    # 2. PATCH модуля: оновлення лише title зберігає quiz_sample_size=2; null очищує до None
+    keep_sample_resp = await async_client.patch(
+        f"/api/v1/modules/{module_id}",
+        headers=teacher_headers,
+        json={"title": "Оновлена назва модуля"},
+    )
+    assert keep_sample_resp.status_code == 200
+    assert keep_sample_resp.json()["quiz_sample_size"] == 2
+
+    clear_sample_resp = await async_client.patch(
+        f"/api/v1/modules/{module_id}",
+        headers=teacher_headers,
+        json={"quiz_sample_size": None},
+    )
+    assert clear_sample_resp.status_code == 200
+    assert clear_sample_resp.json()["quiz_sample_size"] is None
+
+    set_sample_resp = await async_client.patch(
+        f"/api/v1/modules/{module_id}",
+        headers=teacher_headers,
+        json={"quiz_sample_size": 4},
+    )
+    assert set_sample_resp.status_code == 200
+    assert set_sample_resp.json()["quiz_sample_size"] == 4
+
+    # Перевіряємо відображення quiz_sample_size у ModuleSummaryRead (GET /courses/{id})
+    course_resp = await async_client.get(
+        f"/api/v1/courses/{excel_course.id}",
+        headers=teacher_headers,
+    )
+    assert course_resp.status_code == 200
+    mod_summaries = {m["id"]: m for m in course_resp.json()["modules"]}
+    assert mod_summaries[module_id]["quiz_sample_size"] == 4
+
+    # 3. POST питання типу multiple: < 2 відповідей -> 422; валідний [3, 1] -> [1, 3] і index=1
+    too_few_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/questions",
+        headers=teacher_headers,
+        json={
+            "question_text": "Некоректне multiple питання",
+            "question_type": "multiple",
+            "options": ["А", "Б", "В"],
+            "correct_option_indices": [1],
+        },
+    )
+    assert too_few_resp.status_code == 422
+
+    created_q_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/questions",
+        headers=teacher_headers,
+        json={
+            "question_text": "Які розширення належать Excel?",
+            "question_type": "multiple",
+            "options": [".docx", ".xlsx", ".pdf", ".xls"],
+            "correct_option_indices": [3, 1],
+        },
+    )
+    assert created_q_resp.status_code == 201
+    created_q = created_q_resp.json()
+    question_id = created_q["id"]
+    assert created_q["question_type"] == "multiple"
+    assert created_q["correct_option_indices"] == [1, 3]
+    assert created_q["correct_option_index"] == 1
+
+    # 4. PATCH: переведення multiple -> single без зменшення індексів -> 422; з індексом -> 200
+    bad_switch_resp = await async_client.patch(
+        f"/api/v1/quiz/questions/{question_id}",
+        headers=teacher_headers,
+        json={"question_type": "single"},
+    )
+    assert bad_switch_resp.status_code == 422
+
+    switch_to_single = await async_client.patch(
+        f"/api/v1/quiz/questions/{question_id}",
+        headers=teacher_headers,
+        json={
+            "question_type": "single",
+            "correct_option_index": 1,
+        },
+    )
+    assert switch_to_single.status_code == 200
+    single_body = switch_to_single.json()
+    assert single_body["question_type"] == "single"
+    assert single_body["correct_option_index"] == 1
+    assert single_body["correct_option_indices"] == [1]
+
+    # 5. PATCH: переведення назад single -> multiple з новими індексами [0, 2, 3]
+    switch_to_multi = await async_client.patch(
+        f"/api/v1/quiz/questions/{question_id}",
+        headers=teacher_headers,
+        json={
+            "question_type": "multiple",
+            "correct_option_indices": [3, 0, 2],
+        },
+    )
+    assert switch_to_multi.status_code == 200
+    multi_body = switch_to_multi.json()
+    assert multi_body["question_type"] == "multiple"
+    assert multi_body["correct_option_indices"] == [0, 2, 3]
+    assert multi_body["correct_option_index"] == 0

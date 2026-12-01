@@ -52,12 +52,15 @@ from app.schemas.course import (
     QuizQuestionUpdate,
     QuizSubmitRequest,
     QuizSubmitResponse,
+    coerce_quiz_question_type,
+    normalize_quiz_correct_options,
 )
 from app.schemas.grading import GradingRule
 from app.services.quiz_service import (
     QuizService,
     build_student_grading_criteria,
     resolve_student_variant,
+    select_quiz_questions_for_attempt,
 )
 from app.services.retention_service import delete_submission_files_for_paths_async
 
@@ -212,6 +215,7 @@ def _serialize_course(
                 course_id=course.id,
                 order_index=module.order_index,
                 title=module.title,
+                quiz_sample_size=module.quiz_sample_size,
                 quiz_passed=quiz_passed,
                 best_quiz_score=best_quiz_score,
                 practical_id=practical_id,
@@ -249,6 +253,7 @@ async def _load_course_or_404(
     """Завантажує курс разом із модулями, тестами та практичними або кидає 404."""
     stmt = (
         select(Course)
+        .execution_options(populate_existing=True)
         .options(
             selectinload(Course.modules).selectinload(Module.quiz_questions),
             selectinload(Course.modules).selectinload(Module.practical),
@@ -320,6 +325,32 @@ async def _ensure_module_order_index_unique(
         )
 
 
+def _serialize_quiz_question_student(question: QuizQuestion) -> QuizQuestionRead:
+    """Серіалізує питання тесту для студента без правильних відповідей."""
+    return QuizQuestionRead(
+        id=question.id,
+        module_id=question.module_id,
+        question_text=question.question_text,
+        options=list(question.options),
+        question_type=coerce_quiz_question_type(question.question_type),
+    )
+
+
+def _serialize_quiz_question_teacher(
+    question: QuizQuestion,
+) -> QuizQuestionTeacherRead:
+    """Серіалізує питання тесту для викладача з індексами правильних відповідей."""
+    return QuizQuestionTeacherRead(
+        id=question.id,
+        module_id=question.module_id,
+        question_text=question.question_text,
+        options=list(question.options),
+        question_type=coerce_quiz_question_type(question.question_type),
+        correct_option_index=question.correct_option_index,
+        correct_option_indices=question.resolved_correct_option_indices(),
+    )
+
+
 async def _build_module_detail_read(
     db: AsyncSession,
     module: Module,
@@ -335,15 +366,17 @@ async def _build_module_detail_read(
     )
     questions_result = await db.execute(questions_stmt)
     ordered_questions = list(questions_result.scalars().all())
+    total_quiz_questions_count = len(ordered_questions)
 
     is_teacher_preview = current_user.role in (UserRole.TEACHER, UserRole.ADMIN)
-    has_questions = len(ordered_questions) > 0
+    has_questions = total_quiz_questions_count > 0
 
     if is_teacher_preview:
         quiz_passed = True
         best_quiz_score: float | None = None
         quiz_cooldown_remaining_seconds = 0
         practical_unlocked = True
+        attempt_number = 0
     else:
         quiz_service = QuizService(db)
         quiz_passed, best_quiz_score = await quiz_service.get_module_quiz_status(
@@ -361,6 +394,18 @@ async def _build_module_detail_read(
                 )
             )
         practical_unlocked = quiz_passed
+        attempt_number = await quiz_service.get_attempt_count(
+            student_id=current_user.id,
+            module_id=module.id,
+        )
+
+    selected_questions = select_quiz_questions_for_attempt(
+        ordered_questions,
+        sample_size=module.quiz_sample_size,
+        student_id=current_user.id,
+        module_id=module.id,
+        attempt_number=attempt_number,
+    )
 
     practical_summary: PracticalSummaryRead | None = None
     if module.practical is not None:
@@ -416,13 +461,8 @@ async def _build_module_detail_read(
         )
 
     quiz_questions_read = [
-        QuizQuestionRead(
-            id=question.id,
-            module_id=question.module_id,
-            question_text=question.question_text,
-            options=list(question.options),
-        )
-        for question in ordered_questions
+        _serialize_quiz_question_student(question)
+        for question in selected_questions
     ]
 
     return ModuleDetailRead(
@@ -431,6 +471,8 @@ async def _build_module_detail_read(
         order_index=module.order_index,
         title=module.title,
         lecture_content=module.lecture_content,
+        quiz_sample_size=module.quiz_sample_size,
+        total_quiz_questions_count=total_quiz_questions_count,
         quiz_questions=quiz_questions_read,
         quiz_passed=quiz_passed,
         best_quiz_score=best_quiz_score,
@@ -696,6 +738,7 @@ async def create_module(
         order_index=payload.order_index,
         title=payload.title,
         lecture_content=payload.lecture_content,
+        quiz_sample_size=payload.quiz_sample_size,
     )
     db.add(module)
     try:
@@ -877,6 +920,8 @@ async def update_module(
         module.title = payload.title
     if payload.lecture_content is not None:
         module.lecture_content = payload.lecture_content
+    if "quiz_sample_size" in payload.model_fields_set:
+        module.quiz_sample_size = payload.quiz_sample_size
 
     try:
         await db.commit()
@@ -1001,13 +1046,7 @@ async def list_module_quiz_questions_teacher(
     questions_result = await db.execute(questions_stmt)
     ordered_questions = questions_result.scalars().all()
     return [
-        QuizQuestionTeacherRead(
-            id=question.id,
-            module_id=question.module_id,
-            question_text=question.question_text,
-            options=list(question.options),
-            correct_option_index=question.correct_option_index,
-        )
+        _serialize_quiz_question_teacher(question)
         for question in ordered_questions
     ]
 
@@ -1030,16 +1069,25 @@ async def create_quiz_question(
         current_user,
         context={"module_id": str(module_id)},
     )
-    if payload.correct_option_index >= len(payload.options):
+    try:
+        primary_correct_index, normalized_correct_indices = (
+            normalize_quiz_correct_options(
+                question_type=payload.question_type,
+                options_count=len(payload.options),
+                correct_option_index=payload.correct_option_index,
+                correct_option_indices=payload.correct_option_indices,
+            )
+        )
+    except ValueError as exc:
         raise DomainError(
-            "Індекс правильної відповіді виходить за межі списку варіантів.",
+            str(exc),
             code="INVALID_CORRECT_OPTION_INDEX",
             status_code=422,
             context={
-                "correct_option_index": payload.correct_option_index,
+                "question_type": payload.question_type,
                 "options_count": len(payload.options),
             },
-        )
+        ) from exc
 
     max_order_result = await db.execute(
         select(func.max(QuizQuestion.order_index)).where(
@@ -1053,20 +1101,16 @@ async def create_quiz_question(
         module_id=module_id,
         order_index=next_order_index,
         question_text=payload.question_text,
+        question_type=payload.question_type,
         options=list(payload.options),
-        correct_option_index=payload.correct_option_index,
+        correct_option_index=primary_correct_index,
+        correct_option_indices=normalized_correct_indices,
     )
     db.add(question)
     await db.commit()
     await db.refresh(question)
 
-    return QuizQuestionTeacherRead(
-        id=question.id,
-        module_id=question.module_id,
-        question_text=question.question_text,
-        options=list(question.options),
-        correct_option_index=question.correct_option_index,
-    )
+    return _serialize_quiz_question_teacher(question)
 
 
 @router.patch(
@@ -1079,7 +1123,7 @@ async def update_quiz_question(
     current_user: TeacherOrAdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> QuizQuestionTeacherRead:
-    """Оновлює текст, варіанти або правильну відповідь питання зі збереженням id та порядку."""
+    """Оновлює текст, тип, варіанти або правильні відповіді питання зі збереженням id і порядку."""
     stmt = (
         select(QuizQuestion)
         .options(
@@ -1116,40 +1160,57 @@ async def update_quiz_question(
             context={"question_id": str(question_id)},
         )
 
-    effective_correct_index = (
-        payload.correct_option_index
-        if payload.correct_option_index is not None
-        else question.correct_option_index
+    effective_type = (
+        payload.question_type
+        if payload.question_type is not None
+        else coerce_quiz_question_type(question.question_type)
     )
-    if effective_correct_index < 0 or effective_correct_index >= len(effective_options):
+
+    raw_correct_index: int | None
+    raw_correct_indices: list[int] | None
+    if payload.correct_option_indices is not None:
+        raw_correct_indices = list(payload.correct_option_indices)
+        raw_correct_index = payload.correct_option_index
+    elif payload.correct_option_index is not None:
+        raw_correct_indices = None
+        raw_correct_index = payload.correct_option_index
+    else:
+        raw_correct_indices = question.resolved_correct_option_indices()
+        raw_correct_index = None
+
+    try:
+        primary_correct_index, normalized_correct_indices = (
+            normalize_quiz_correct_options(
+                question_type=effective_type,
+                options_count=len(effective_options),
+                correct_option_index=raw_correct_index,
+                correct_option_indices=raw_correct_indices,
+            )
+        )
+    except ValueError as exc:
         raise DomainError(
-            "Індекс правильної відповіді виходить за межі списку варіантів.",
+            str(exc),
             code="INVALID_CORRECT_OPTION_INDEX",
             status_code=422,
             context={
                 "question_id": str(question_id),
-                "correct_option_index": effective_correct_index,
+                "question_type": effective_type,
                 "options_count": len(effective_options),
             },
-        )
+        ) from exc
 
     if payload.question_text is not None:
         question.question_text = payload.question_text
     if payload.options is not None:
         question.options = effective_options
-    if payload.correct_option_index is not None:
-        question.correct_option_index = effective_correct_index
+    question.question_type = effective_type
+    question.correct_option_index = primary_correct_index
+    question.correct_option_indices = normalized_correct_indices
 
     await db.commit()
     await db.refresh(question)
 
-    return QuizQuestionTeacherRead(
-        id=question.id,
-        module_id=question.module_id,
-        question_text=question.question_text,
-        options=list(question.options),
-        correct_option_index=question.correct_option_index,
-    )
+    return _serialize_quiz_question_teacher(question)
 
 
 @router.delete(

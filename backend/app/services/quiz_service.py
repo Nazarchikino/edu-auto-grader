@@ -1,5 +1,8 @@
+import hashlib
 import math
+import random
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -119,11 +122,63 @@ def build_student_grading_criteria(
     return criteria
 
 
+def select_quiz_questions_for_attempt(
+    questions: Sequence[QuizQuestion],
+    *,
+    sample_size: int | None,
+    student_id: uuid.UUID,
+    module_id: uuid.UUID,
+    attempt_number: int,
+) -> list[QuizQuestion]:
+    """Детерміновано формує набір із K питань для конкретної спроби студента без повторів."""
+    ordered = sorted(
+        questions,
+        key=lambda question: (question.order_index, question.id),
+    )
+    if sample_size is None or sample_size >= len(ordered):
+        return ordered
+    if sample_size <= 0:
+        return []
+    seed_digest = hashlib.sha256(
+        f"{student_id}:{module_id}:{attempt_number}".encode()
+    ).hexdigest()
+    rng = random.Random(seed_digest)
+    return rng.sample(ordered, sample_size)
+
+
+def _is_quiz_answer_correct(
+    question: QuizQuestion,
+    submitted_indices: Sequence[int],
+) -> bool:
+    """Оцінює відповідь на питання: точний збіг множин для multiple або індексу для single."""
+    if question.question_type == "multiple":
+        expected_indices = question.resolved_correct_option_indices()
+        return set(submitted_indices) == set(expected_indices)
+    return (
+        len(submitted_indices) == 1
+        and submitted_indices[0] == question.correct_option_index
+    )
+
+
 class QuizService:
     """Сервіс перевірки тестів-допусків та контролю доступу до практичних робіт."""
 
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
+
+    async def get_attempt_count(
+        self,
+        *,
+        student_id: uuid.UUID,
+        module_id: uuid.UUID,
+    ) -> int:
+        """Повертає кількість попередніх спроб тесту-допуску модуля для студента."""
+        stmt = select(func.count(QuizAttempt.id)).where(
+            QuizAttempt.student_id == student_id,
+            QuizAttempt.module_id == module_id,
+        )
+        result = await self._db.execute(stmt)
+        return int(result.scalar_one())
 
     async def get_module_quiz_status(
         self,
@@ -273,9 +328,8 @@ class QuizService:
             .order_by(QuizQuestion.order_index.asc(), QuizQuestion.id.asc())
         )
         questions_result = await self._db.execute(questions_stmt)
-        questions = list(questions_result.scalars().all())
-        total_questions = len(questions)
-        if total_questions == 0:
+        all_questions = list(questions_result.scalars().all())
+        if len(all_questions) == 0:
             raise DomainError(
                 "У цьому модулі ще не налаштовано тестових питань.",
                 code="QUIZ_EMPTY",
@@ -283,14 +337,32 @@ class QuizService:
                 context={"module_id": str(module_id)},
             )
 
-        questions_by_id = {question.id: question for question in questions}
-        submitted_answers: dict[uuid.UUID, int] = {}
+        existing_attempts_count = await self.get_attempt_count(
+            student_id=student.id,
+            module_id=module.id,
+        )
+        expected_questions = select_quiz_questions_for_attempt(
+            all_questions,
+            sample_size=module.quiz_sample_size,
+            student_id=student.id,
+            module_id=module.id,
+            attempt_number=existing_attempts_count,
+        )
+        total_questions = len(expected_questions)
+        expected_by_id = {question.id: question for question in expected_questions}
+        all_module_ids = {question.id for question in all_questions}
+        submitted_answers: dict[uuid.UUID, list[int]] = {}
 
         for item in payload.answers:
-            question = questions_by_id.get(item.question_id)
+            question = expected_by_id.get(item.question_id)
             if question is None:
+                detail_msg = (
+                    "Тестове питання не входить до вибірки поточної спроби тесту."
+                    if item.question_id in all_module_ids
+                    else "Тестове питання не належить до вказаного модуля."
+                )
                 raise DomainError(
-                    "Тестове питання не належить до вказаного модуля.",
+                    detail_msg,
                     code="INVALID_QUIZ_QUESTION",
                     status_code=422,
                     context={
@@ -305,20 +377,30 @@ class QuizService:
                     status_code=422,
                     context={"question_id": str(item.question_id)},
                 )
-            if item.selected_option_index >= len(question.options):
+            selected_indices = list(item.selected_option_indices or [])
+            if not selected_indices:
                 raise DomainError(
-                    "Індекс обраної відповіді виходить за межі доступних варіантів.",
+                    "Необхідно обрати щонайменше один варіант відповіді.",
                     code="INVALID_QUIZ_OPTION_INDEX",
                     status_code=422,
-                    context={
-                        "question_id": str(item.question_id),
-                        "selected_option_index": item.selected_option_index,
-                        "options_count": len(question.options),
-                    },
+                    context={"question_id": str(item.question_id)},
                 )
-            submitted_answers[item.question_id] = item.selected_option_index
+            for selected_idx in selected_indices:
+                if selected_idx < 0 or selected_idx >= len(question.options):
+                    raise DomainError(
+                        "Індекс обраної відповіді виходить за межі доступних варіантів.",
+                        code="INVALID_QUIZ_OPTION_INDEX",
+                        status_code=422,
+                        context={
+                            "question_id": str(item.question_id),
+                            "selected_option_index": selected_idx,
+                            "selected_option_indices": selected_indices,
+                            "options_count": len(question.options),
+                        },
+                    )
+            submitted_answers[item.question_id] = selected_indices
 
-        if set(submitted_answers.keys()) != set(questions_by_id.keys()):
+        if set(submitted_answers.keys()) != set(expected_by_id.keys()):
             missing_count = total_questions - len(submitted_answers)
             raise DomainError(
                 f"Необхідно відповісти на всі питання тесту "
@@ -360,8 +442,8 @@ class QuizService:
 
         correct_count = sum(
             1
-            for question in questions
-            if submitted_answers.get(question.id) == question.correct_option_index
+            for question in expected_questions
+            if _is_quiz_answer_correct(question, submitted_answers.get(question.id, ()))
         )
 
         raw_percent = (Decimal(correct_count) * Decimal("100")) / Decimal(total_questions)
@@ -456,4 +538,5 @@ __all__ = [
     "format_cooldown_remaining",
     "get_quiz_pass_threshold_percent",
     "resolve_student_variant",
+    "select_quiz_questions_for_attempt",
 ]

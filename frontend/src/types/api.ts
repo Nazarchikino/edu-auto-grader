@@ -7,14 +7,28 @@ import type {
 } from "./grading";
 
 export {
+  QUIZ_QUESTION_TYPES,
   type CourseMediaUploadRead,
   type GradingCriterionPreviewRead,
+  type ModuleCreate,
+  type ModuleDetailRead,
   type ModuleReorderRequest,
+  type ModuleSummaryRead,
+  type ModuleUpdate,
   type PracticalStudentRead,
   type PracticalSummaryRead,
   type PracticalTeacherRead,
   type PracticalUpdate,
+  type QuizAnswerItem,
+  type QuizAnswerSubmit,
+  type QuizQuestionCreate,
+  type QuizQuestionRead,
+  type QuizQuestionStudentRead,
+  type QuizQuestionTeacherRead,
+  type QuizQuestionType,
   type QuizQuestionUpdate,
+  type QuizSubmitRequest,
+  type QuizSubmitResponse,
 } from "./course";
 export {
   GRADING_RULE_TYPES,

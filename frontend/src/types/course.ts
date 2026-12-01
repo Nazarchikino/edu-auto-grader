@@ -6,16 +6,24 @@ export const COURSE_SLUGS = ["word", "excel", "access", "html"] as const;
 
 export type CourseSlug = (typeof COURSE_SLUGS)[number];
 
+export const QUIZ_QUESTION_TYPES = ["single", "multiple"] as const;
+
+export type QuizQuestionType = (typeof QUIZ_QUESTION_TYPES)[number];
+
 export interface QuizQuestionCreate {
   question_text: string;
   options: string[];
-  correct_option_index: number;
+  question_type?: QuizQuestionType;
+  correct_option_index?: number | null;
+  correct_option_indices?: number[] | null;
 }
 
 export interface QuizQuestionUpdate {
   question_text?: string | null;
   options?: string[] | null;
+  question_type?: QuizQuestionType | null;
   correct_option_index?: number | null;
+  correct_option_indices?: number[] | null;
 }
 
 export interface QuizQuestionRead {
@@ -23,16 +31,23 @@ export interface QuizQuestionRead {
   module_id: string;
   question_text: string;
   options: string[];
+  question_type: QuizQuestionType;
 }
+
+export type QuizQuestionStudentRead = QuizQuestionRead;
 
 export interface QuizQuestionTeacherRead extends QuizQuestionRead {
   correct_option_index: number;
+  correct_option_indices: number[];
 }
 
 export interface QuizAnswerItem {
   question_id: string;
-  selected_option_index: number;
+  selected_option_index?: number | null;
+  selected_option_indices?: number[] | null;
 }
+
+export type QuizAnswerSubmit = QuizAnswerItem;
 
 export interface QuizSubmitRequest {
   answers: QuizAnswerItem[];
@@ -141,12 +156,14 @@ export interface ModuleCreate {
   order_index: number;
   title: string;
   lecture_content: string;
+  quiz_sample_size?: number | null;
 }
 
 export interface ModuleUpdate {
   order_index?: number | null;
   title?: string | null;
   lecture_content?: string | null;
+  quiz_sample_size?: number | null;
 }
 
 export interface ModuleReorderRequest {
@@ -165,6 +182,7 @@ export interface ModuleSummaryRead {
   course_id: string;
   order_index: number;
   title: string;
+  quiz_sample_size: number | null;
   quiz_passed: boolean;
   best_quiz_score: number | null;
   practical_id: string | null;
@@ -180,6 +198,8 @@ export interface ModuleDetailRead {
   order_index: number;
   title: string;
   lecture_content: string;
+  quiz_sample_size: number | null;
+  total_quiz_questions_count: number;
   quiz_questions: QuizQuestionRead[];
   quiz_passed: boolean;
   best_quiz_score: number | null;

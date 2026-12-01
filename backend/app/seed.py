@@ -33,12 +33,13 @@ from app.models.user import (
     User,
     UserRole,
 )
+from app.schemas.course import QuizQuestionType, normalize_quiz_correct_options
 from app.schemas.grading import GradingRule
 from app.services.retention_service import delete_submission_files_for_paths_async
 
 logger = logging.getLogger(__name__)
 
-_QuizQuestionSignature = tuple[str, tuple[str, ...], int]
+_QuizQuestionSignature = tuple[str, str, tuple[str, ...], tuple[int, ...]]
 
 
 class _SeedQuizQuestionPayload(BaseModel):
@@ -47,16 +48,21 @@ class _SeedQuizQuestionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question_text: str = Field(..., min_length=1)
+    question_type: QuizQuestionType = "single"
     options: list[str] = Field(..., min_length=2)
-    correct_option_index: int = Field(..., ge=0)
+    correct_option_index: int | None = Field(default=None, ge=0)
+    correct_option_indices: list[int] | None = None
 
     @model_validator(mode="after")
     def _validate_correct_option_index(self) -> "_SeedQuizQuestionPayload":
-        if self.correct_option_index >= len(self.options):
-            raise ValueError(
-                f"correct_option_index ({self.correct_option_index}) виходить за межі "
-                f"списку варіантів довжини {len(self.options)}."
-            )
+        primary_idx, normalized_indices = normalize_quiz_correct_options(
+            question_type=self.question_type,
+            options_count=len(self.options),
+            correct_option_index=self.correct_option_index,
+            correct_option_indices=self.correct_option_indices,
+        )
+        self.correct_option_index = primary_idx
+        self.correct_option_indices = normalized_indices
         return self
 
 
@@ -82,6 +88,7 @@ class _SeedModulePayload(BaseModel):
     order_index: int = Field(..., ge=1)
     title: str = Field(..., min_length=1, max_length=255)
     lecture_content: str = Field(..., min_length=1)
+    quiz_sample_size: int | None = Field(default=None, ge=1)
     quiz_questions: list[_SeedQuizQuestionPayload] = Field(default_factory=list)
     practical: _SeedPracticalPayload | None = None
 
@@ -175,13 +182,20 @@ def _load_course_from_json(
             order_index=mod_payload.order_index,
             title=mod_payload.title,
             lecture_content=mod_payload.lecture_content,
+            quiz_sample_size=mod_payload.quiz_sample_size,
         )
         module.quiz_questions = [
             QuizQuestion(
                 order_index=idx,
                 question_text=question.question_text,
+                question_type=question.question_type,
                 options=list(question.options),
-                correct_option_index=question.correct_option_index,
+                correct_option_index=(
+                    question.correct_option_index
+                    if question.correct_option_index is not None
+                    else 0
+                ),
+                correct_option_indices=list(question.correct_option_indices or []),
             )
             for idx, question in enumerate(mod_payload.quiz_questions, start=1)
         ]
@@ -325,8 +339,9 @@ def _question_signature(question: QuizQuestion) -> _QuizQuestionSignature:
     """Повертає нормалізовану сигнатуру питання тесту для порівняння змін."""
     return (
         question.question_text,
+        question.question_type,
         tuple(question.options),
-        question.correct_option_index,
+        tuple(question.resolved_correct_option_indices()),
     )
 
 
@@ -352,6 +367,11 @@ def _sync_quiz_questions_in_place(
             matched_existing_obj_ids.add(id(kept))
             if kept.order_index != idx:
                 kept.order_index = idx
+            normalized_indices = incoming.resolved_correct_option_indices()
+            if kept.correct_option_indices != normalized_indices:
+                kept.correct_option_indices = list(normalized_indices)
+            if kept.correct_option_index != normalized_indices[0]:
+                kept.correct_option_index = normalized_indices[0]
         else:
             unmatched_incoming.append((idx, incoming))
 
@@ -368,21 +388,27 @@ def _sync_quiz_questions_in_place(
         unmatched_incoming,
         strict=False,
     ):
+        source_indices = source.resolved_correct_option_indices()
         target.order_index = target_order_index
         target.question_text = source.question_text
+        target.question_type = source.question_type
         target.options = list(source.options)
-        target.correct_option_index = source.correct_option_index
+        target.correct_option_index = source_indices[0]
+        target.correct_option_indices = list(source_indices)
 
     if len(unmatched_incoming) > len(unmatched_existing):
         for target_order_index, source in unmatched_incoming[
             len(unmatched_existing) :
         ]:
+            source_indices = source.resolved_correct_option_indices()
             existing_module.quiz_questions.append(
                 QuizQuestion(
                     order_index=target_order_index,
                     question_text=source.question_text,
+                    question_type=source.question_type,
                     options=list(source.options),
-                    correct_option_index=source.correct_option_index,
+                    correct_option_index=source_indices[0],
+                    correct_option_indices=list(source_indices),
                 )
             )
     elif len(unmatched_existing) > len(unmatched_incoming):
@@ -484,13 +510,18 @@ async def _sync_course_in_place(
                 order_index=incoming_mod.order_index,
                 title=incoming_mod.title,
                 lecture_content=incoming_mod.lecture_content,
+                quiz_sample_size=incoming_mod.quiz_sample_size,
             )
             new_module.quiz_questions = [
                 QuizQuestion(
                     order_index=question.order_index if question.order_index > 0 else idx,
                     question_text=question.question_text,
+                    question_type=question.question_type,
                     options=list(question.options),
-                    correct_option_index=question.correct_option_index,
+                    correct_option_index=question.resolved_correct_option_indices()[0],
+                    correct_option_indices=list(
+                        question.resolved_correct_option_indices()
+                    ),
                 )
                 for idx, question in enumerate(incoming_mod.quiz_questions, start=1)
             ]
@@ -509,6 +540,7 @@ async def _sync_course_in_place(
 
         matched_mod.title = incoming_mod.title
         matched_mod.lecture_content = incoming_mod.lecture_content
+        matched_mod.quiz_sample_size = incoming_mod.quiz_sample_size
         _sync_quiz_questions_in_place(matched_mod, incoming_mod.quiz_questions)
         await _sync_practical_in_place(
             session,

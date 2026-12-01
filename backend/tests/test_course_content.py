@@ -51,11 +51,12 @@ def test_full_course_json_bundle_validation() -> None:
     assert tuple(course.slug for course in bundle.courses) == ALLOWED_COURSE_SLUGS
     assert summary.modules_count == 40
     assert summary.practicals_count == 37
-    assert summary.questions_count == 241
+    assert summary.questions_count == 246
     assert summary.variants_count == 254
 
     media_references: set[str] = set()
     validated_rules_count = 0
+    multiple_questions_found: list[tuple[str, int, str, list[int]]] = []
 
     for course in bundle.courses:
         assert course.modules
@@ -63,7 +64,24 @@ def test_full_course_json_bundle_validation() -> None:
             media_references.update(_MEDIA_URL_PATTERN.findall(module.lecture_content))
             for question in module.quiz_questions:
                 assert len(question.options) >= 2
+                assert question.question_type in {"single", "multiple"}
                 assert 0 <= question.correct_option_index < len(question.options)
+                indices = question.resolved_correct_option_indices()
+                assert indices == sorted(set(indices))
+                assert all(0 <= idx < len(question.options) for idx in indices)
+                assert question.correct_option_index == indices[0]
+                if question.question_type == "multiple":
+                    assert len(indices) >= 2
+                    multiple_questions_found.append(
+                        (
+                            course.slug.value,
+                            module.order_index,
+                            question.question_text,
+                            indices,
+                        )
+                    )
+                else:
+                    assert len(indices) == 1
                 media_references.update(_MEDIA_URL_PATTERN.findall(question.question_text))
                 for option in question.options:
                     media_references.update(_MEDIA_URL_PATTERN.findall(option))
@@ -93,6 +111,9 @@ def test_full_course_json_bundle_validation() -> None:
                 )
 
     assert validated_rules_count >= 190
+    assert len(multiple_questions_found) == 5
+    assert {item[0] for item in multiple_questions_found} == {"excel"}
+    assert {item[1] for item in multiple_questions_found} == {1, 3, 9, 10, 12}
     assert len(media_references) > 0
 
     media_root = settings.COURSE_MEDIA_DIR
@@ -414,7 +435,7 @@ async def test_seed_database_sync_courses_preserves_users_and_groups(
     assert summary.courses_count == 4
     assert summary.modules_count == 40
     assert summary.practicals_count == 37
-    assert summary.questions_count == 241
+    assert summary.questions_count == 246
 
     word_synced_res = await db_session.execute(
         select(Course).where(Course.slug == CourseSlug.WORD)
@@ -428,7 +449,7 @@ async def test_seed_database_sync_courses_preserves_users_and_groups(
     questions_count_res = await db_session.execute(select(func.count(QuizQuestion.id)))
     assert int(modules_count_res.scalar_one()) == 40
     assert int(practicals_count_res.scalar_one()) == 37
-    assert int(questions_count_res.scalar_one()) == 241
+    assert int(questions_count_res.scalar_one()) == 246
 
     # Користувачі та академічні групи залишилися недоторканими
     extra_group_check = await db_session.execute(

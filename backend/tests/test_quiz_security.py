@@ -9,10 +9,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings, settings
-from app.models.course import Course, CourseSlug, Module
+from app.models.course import Course, CourseSlug, Module, QuizQuestion
 from app.models.progress import QuizAttempt
 from app.models.user import User
 from app.seed import run_seed
+from app.services.quiz_service import select_quiz_questions_for_attempt
 from tests.conftest import SqliteAsyncSessionAdapter, make_auth_headers
 
 pytestmark = pytest.mark.asyncio
@@ -389,19 +390,17 @@ async def test_excel_q42_imported_in_module_8_with_media_and_dry_run(
     async_client: AsyncClient,
     db_session: SqliteAsyncSessionAdapter,
 ) -> None:
-    """Перевіряє перенесення Q42 у Модуль 8 excel.json, seed --dry-run та наявність медіафайлів."""
+    """Перевіряє перенесення Q42 у Модуль 8 та всіх 5 checkbox-питань у excel.json."""
     dry_run_summary = await run_seed(dry_run=True)
     assert dry_run_summary.courses_count == 4
     assert dry_run_summary.modules_count == 40
-    assert dry_run_summary.questions_count == 241
+    assert dry_run_summary.questions_count == 246
 
-    # Перевіряємо, що Q42 видалено з excel_quiz_incompatible.json (залишилось 5 checkbox-питань)
+    # Перевіряємо, що excel_quiz_incompatible.json тепер порожній після імпорту 5 питань (T6.19)
     incompatible_path = settings.COURSE_CONTENT_DIR / "excel_quiz_incompatible.json"
     incompatible_data = json.loads(incompatible_path.read_text(encoding="utf-8"))
-    assert incompatible_data["total_incompatible"] == 5
-    assert len(incompatible_data["questions"]) == 5
-    assert all(q["source_number"] != 42 for q in incompatible_data["questions"])
-    assert all(q["original_type"] == "checkbox" for q in incompatible_data["questions"])
+    assert incompatible_data["total_incompatible"] == 0
+    assert incompatible_data["questions"] == []
 
     # Перевіряємо наявність Q42 у Модулі 8 Excel у засіяній БД
     excel_m8 = await _get_module_with_questions(db_session, CourseSlug.EXCEL, order_index=8)
@@ -433,3 +432,312 @@ async def test_excel_q42_imported_in_module_8_with_media_and_dry_run(
         assert http_resp.status_code == 200
         assert http_resp.headers["content-type"].startswith("image/")
         assert len(http_resp.content) > 0
+
+
+async def test_quiz_multiple_choice_scoring_and_student_schema_hides_answers(
+    async_client: AsyncClient,
+    db_session: SqliteAsyncSessionAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Перевіряє точне оцінювання multiple (точна/часткова/зайва) і приховування відповідей."""
+    monkeypatch.setattr(settings, "QUIZ_RETRY_COOLDOWN_SECONDS", 0)
+
+    teacher = await _get_user_by_email(db_session, "teacher@kpefk.lcloud.in.ua")
+    student = await _get_user_by_email(db_session, "student1@kpefk.lcloud.in.ua")
+    teacher_headers = make_auth_headers(teacher.id, teacher.role)
+    student_headers = make_auth_headers(student.id, student.role)
+
+    html_course = (
+        await db_session.execute(select(Course).where(Course.slug == CourseSlug.HTML))
+    ).scalar_one()
+    assert isinstance(html_course, Course)
+
+    mod_resp = await async_client.post(
+        f"/api/v1/courses/{html_course.id}/modules",
+        headers=teacher_headers,
+        json={
+            "order_index": 88,
+            "title": "Тестовий модуль множинного вибору",
+            "lecture_content": "Конспект лекції для перевірки множинного вибору.",
+        },
+    )
+    assert mod_resp.status_code == 201
+    module_id = mod_resp.json()["id"]
+
+    q_single_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/questions",
+        headers=teacher_headers,
+        json={
+            "question_text": "Питання з однією відповіддю?",
+            "question_type": "single",
+            "options": ["Ні", "Так", "Можливо"],
+            "correct_option_index": 1,
+        },
+    )
+    assert q_single_resp.status_code == 201
+    q_single_id = q_single_resp.json()["id"]
+
+    q_multi_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/questions",
+        headers=teacher_headers,
+        json={
+            "question_text": "Оберіть усі правильні варіанти:",
+            "question_type": "multiple",
+            "options": ["Варіант 0", "Варіант 1", "Варіант 2", "Варіант 3"],
+            "correct_option_indices": [2, 0],
+        },
+    )
+    assert q_multi_resp.status_code == 201
+    q_multi_data = q_multi_resp.json()
+    assert q_multi_data["question_type"] == "multiple"
+    assert q_multi_data["correct_option_indices"] == [0, 2]
+    assert q_multi_data["correct_option_index"] == 0
+    q_multi_id = q_multi_data["id"]
+
+    # GET /modules/{id} для студента повертає question_type і НЕ розкриває правильні відповіді
+    student_mod_resp = await async_client.get(
+        f"/api/v1/modules/{module_id}",
+        headers=student_headers,
+    )
+    assert student_mod_resp.status_code == 200
+    student_mod = student_mod_resp.json()
+    assert student_mod["total_quiz_questions_count"] == 2
+    assert student_mod["quiz_sample_size"] is None
+    assert len(student_mod["quiz_questions"]) == 2
+    by_id = {item["id"]: item for item in student_mod["quiz_questions"]}
+    assert by_id[q_single_id]["question_type"] == "single"
+    assert by_id[q_multi_id]["question_type"] == "multiple"
+    for item in student_mod["quiz_questions"]:
+        assert "correct_option_index" not in item
+        assert "correct_option_indices" not in item
+
+    # 1. Часткова відповідь [0] замість [0, 2] -> не зараховано (1 з 2 = 50%, passed=False)
+    partial_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/submit",
+        headers=student_headers,
+        json={
+            "answers": [
+                {"question_id": q_single_id, "selected_option_index": 1},
+                {"question_id": q_multi_id, "selected_option_indices": [0]},
+            ]
+        },
+    )
+    assert partial_resp.status_code == 200
+    partial_data = partial_resp.json()
+    assert partial_data["correct_count"] == 1
+    assert partial_data["total_questions"] == 2
+    assert partial_data["score_percent"] == pytest.approx(50.0)
+    assert partial_data["passed"] is False
+
+    # 2. Зайва відповідь [0, 1, 2] -> не зараховано (1 з 2 = 50%, passed=False)
+    extra_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/submit",
+        headers=student_headers,
+        json={
+            "answers": [
+                {"question_id": q_single_id, "selected_option_indices": [1]},
+                {"question_id": q_multi_id, "selected_option_indices": [0, 1, 2]},
+            ]
+        },
+    )
+    assert extra_resp.status_code == 200
+    extra_data = extra_resp.json()
+    assert extra_data["correct_count"] == 1
+    assert extra_data["passed"] is False
+
+    # 3. Передача кількох індексів у single-питання -> single не зараховано
+    multi_for_single_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/submit",
+        headers=student_headers,
+        json={
+            "answers": [
+                {"question_id": q_single_id, "selected_option_indices": [0, 1]},
+                {"question_id": q_multi_id, "selected_option_indices": [2, 0]},
+            ]
+        },
+    )
+    assert multi_for_single_resp.status_code == 200
+    assert multi_for_single_resp.json()["correct_count"] == 1
+    assert multi_for_single_resp.json()["passed"] is False
+
+    # 4. Точна комбінація [2, 0] (у довільному порядку) -> зараховано (2 з 2 = 100%, passed=True)
+    exact_resp = await async_client.post(
+        f"/api/v1/modules/{module_id}/quiz/submit",
+        headers=student_headers,
+        json={
+            "answers": [
+                {
+                    "question_id": q_single_id,
+                    "selected_option_indices": [1],
+                    "selected_option_index": 1,
+                },
+                {
+                    "question_id": q_multi_id,
+                    "selected_option_indices": [2, 0],
+                    "selected_option_index": 2,
+                },
+            ]
+        },
+    )
+    assert exact_resp.status_code == 200
+    exact_data = exact_resp.json()
+    assert exact_data["correct_count"] == 2
+    assert exact_data["total_questions"] == 2
+    assert exact_data["score_percent"] == pytest.approx(100.0)
+    assert exact_data["passed"] is True
+    assert exact_data["practical_unlocked"] is True
+
+
+async def test_quiz_random_k_question_sampling_deterministic_f5_and_retry_rotation(
+    async_client: AsyncClient,
+    db_session: SqliteAsyncSessionAdapter,
+) -> None:
+    """Перевіряє вибірку K=3 із 6: стабільність на F5, блок чужих питань і ротацію."""
+    teacher = await _get_user_by_email(db_session, "teacher@kpefk.lcloud.in.ua")
+    student = await _get_user_by_email(db_session, "student3@kpefk.lcloud.in.ua")
+    teacher_headers = make_auth_headers(teacher.id, teacher.role)
+    student_headers = make_auth_headers(student.id, student.role)
+
+    html_m1 = await _get_module_with_questions(db_session, CourseSlug.HTML, order_index=1)
+    assert len(html_m1.quiz_questions) == 6
+
+    # Налаштовуємо вибірку K=3 через PATCH /modules/{id}
+    patch_resp = await async_client.patch(
+        f"/api/v1/modules/{html_m1.id}",
+        headers=teacher_headers,
+        json={"quiz_sample_size": 3},
+    )
+    assert patch_resp.status_code == 200
+    patch_body = patch_resp.json()
+    assert patch_body["quiz_sample_size"] == 3
+    assert patch_body["total_quiz_questions_count"] == 6
+    # Режим перегляду викладача бачить реальний обсяг вибірки K=3 (attempt_number=0)
+    assert len(patch_body["quiz_questions"]) == 3
+
+    # Завантажуємо повний банк питань із правильними відповідями (для побудови відповідей)
+    teacher_q_resp = await async_client.get(
+        f"/api/v1/modules/{html_m1.id}/quiz/questions",
+        headers=teacher_headers,
+    )
+    assert teacher_q_resp.status_code == 200
+    all_teacher_questions: list[dict[str, object]] = teacher_q_resp.json()
+    assert len(all_teacher_questions) == 6
+    teacher_by_id = {str(item["id"]): item for item in all_teacher_questions}
+
+    # 1. Перший GET студента повертає рівно 3 питання + метадані банку
+    first_get = await async_client.get(
+        f"/api/v1/modules/{html_m1.id}",
+        headers=student_headers,
+    )
+    assert first_get.status_code == 200
+    first_mod = first_get.json()
+    assert first_mod["quiz_sample_size"] == 3
+    assert first_mod["total_quiz_questions_count"] == 6
+    sample_0_ids = [item["id"] for item in first_mod["quiz_questions"]]
+    assert len(sample_0_ids) == 3
+    assert len(set(sample_0_ids)) == 3
+
+    # 2. Повторний GET до здачі (оновлення сторінки F5) повертає ТІ САМІ 3 питання
+    refresh_get = await async_client.get(
+        f"/api/v1/modules/{html_m1.id}",
+        headers=student_headers,
+    )
+    assert refresh_get.status_code == 200
+    assert [item["id"] for item in refresh_get.json()["quiz_questions"]] == sample_0_ids
+
+    # 3. Спроба здати 3 ІНШІ питання з того ж модуля (не з поточної вибірки) -> 422
+    unassigned_questions = [
+        item for item in all_teacher_questions if str(item["id"]) not in set(sample_0_ids)
+    ]
+    assert len(unassigned_questions) == 3
+    wrong_set_answers = _build_answers_for_score(unassigned_questions, correct_target=3)
+    wrong_set_resp = await async_client.post(
+        f"/api/v1/modules/{html_m1.id}/quiz/submit",
+        headers=student_headers,
+        json={"answers": wrong_set_answers},
+    )
+    assert wrong_set_resp.status_code == 422
+    assert wrong_set_resp.json()["code"] == "INVALID_QUIZ_QUESTION"
+
+    # 4. Невдала спроба рівно по виданих 3 питаннях -> 200 (passed=False, total_questions=3)
+    sample_0_teacher_objs = [teacher_by_id[q_id] for q_id in sample_0_ids]
+    failed_sample_0 = _build_answers_for_score(sample_0_teacher_objs, correct_target=1)
+    fail_resp = await async_client.post(
+        f"/api/v1/modules/{html_m1.id}/quiz/submit",
+        headers=student_headers,
+        json={"answers": failed_sample_0},
+    )
+    assert fail_resp.status_code == 200
+    fail_data = fail_resp.json()
+    assert fail_data["passed"] is False
+    assert fail_data["correct_count"] == 1
+    assert fail_data["total_questions"] == 3
+    assert fail_data["score_percent"] == pytest.approx(33.33, abs=0.01)
+
+    # 5. Зсуваємо attempted_at за cooldown -> наступний GET бере attempt_number=1
+    attempt_row = (
+        await db_session.execute(
+            select(QuizAttempt).where(QuizAttempt.id == uuid.UUID(fail_data["id"]))
+        )
+    ).scalar_one()
+    assert isinstance(attempt_row, QuizAttempt)
+    attempt_row.attempted_at = datetime.now(UTC) - timedelta(
+        seconds=settings.QUIZ_RETRY_COOLDOWN_SECONDS + 10
+    )
+    await db_session.commit()
+
+    db_questions = list(
+        (
+            await db_session.execute(
+                select(QuizQuestion)
+                .where(QuizQuestion.module_id == html_m1.id)
+                .order_by(QuizQuestion.order_index.asc(), QuizQuestion.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    expected_attempt_1_ids = [
+        str(q.id)
+        for q in select_quiz_questions_for_attempt(
+            db_questions,
+            sample_size=3,
+            student_id=student.id,
+            module_id=html_m1.id,
+            attempt_number=1,
+        )
+    ]
+
+    second_get = await async_client.get(
+        f"/api/v1/modules/{html_m1.id}",
+        headers=student_headers,
+    )
+    assert second_get.status_code == 200
+    sample_1_ids = [item["id"] for item in second_get.json()["quiz_questions"]]
+    assert len(sample_1_ids) == 3
+    assert sample_1_ids == expected_attempt_1_ids
+
+    # Успішна здача нової вибірки (attempt_number=1) -> 200, passed=True
+    sample_1_teacher_objs = [teacher_by_id[q_id] for q_id in sample_1_ids]
+    pass_answers = _build_answers_for_score(sample_1_teacher_objs, correct_target=3)
+    pass_resp = await async_client.post(
+        f"/api/v1/modules/{html_m1.id}/quiz/submit",
+        headers=student_headers,
+        json={"answers": pass_answers},
+    )
+    assert pass_resp.status_code == 200
+    pass_data = pass_resp.json()
+    assert pass_data["passed"] is True
+    assert pass_data["correct_count"] == 3
+    assert pass_data["total_questions"] == 3
+    assert pass_data["practical_unlocked"] is True
+
+    # 6. Якщо quiz_sample_size >= кількості питань або None -> видаються всі 6 питань у порядку
+    clear_resp = await async_client.patch(
+        f"/api/v1/modules/{html_m1.id}",
+        headers=teacher_headers,
+        json={"quiz_sample_size": None},
+    )
+    assert clear_resp.status_code == 200
+    assert clear_resp.json()["quiz_sample_size"] is None
+    assert len(clear_resp.json()["quiz_questions"]) == 6
