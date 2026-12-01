@@ -18,12 +18,15 @@ import { Navbar } from "./components/layout/Navbar";
 import { RoleGuard } from "./components/layout/RoleGuard";
 import { Sidebar } from "./components/layout/Sidebar";
 import { LoginPage } from "./pages/LoginPage";
+import { AdminAcademicYearPage } from "./pages/admin/AdminAcademicYearPage";
+import { AdminAuditLogsPage } from "./pages/admin/AdminAuditLogsPage";
 import { AdminUsersPage } from "./pages/admin/AdminUsersPage";
 import { CoursesPage } from "./pages/student/CoursesPage";
 import { GradebookPage } from "./pages/student/GradebookPage";
 import { ModuleViewPage } from "./pages/student/ModuleViewPage";
 import { CourseEditorPage } from "./pages/teacher/CourseEditorPage";
 import { GroupJournalPage } from "./pages/teacher/GroupJournalPage";
+import { ReviewQueuePage } from "./pages/teacher/ReviewQueuePage";
 import { RuleBuilderPage } from "./pages/teacher/RuleBuilderPage";
 
 function ProtectedAppLayout(): ReactElement {
@@ -141,6 +144,10 @@ export function App(): ReactElement {
                 element={<RoleGuard allowedRoles={["teacher", "admin"]} />}
               >
                 <Route
+                  path="/teacher/review-queue"
+                  element={<ReviewQueuePage />}
+                />
+                <Route
                   path="/teacher/courses"
                   element={<CourseEditorPage />}
                 />
@@ -157,6 +164,14 @@ export function App(): ReactElement {
 
               <Route element={<RoleGuard allowedRoles={["admin"]} />}>
                 <Route path="/admin/users" element={<AdminUsersPage />} />
+                <Route
+                  path="/admin/audit-logs"
+                  element={<AdminAuditLogsPage />}
+                />
+                <Route
+                  path="/admin/academic-year"
+                  element={<AdminAcademicYearPage />}
+                />
               </Route>
 
               <Route path="*" element={<RoleHomeRedirect />} />

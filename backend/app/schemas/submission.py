@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
@@ -161,9 +162,77 @@ class SubmissionRead(BaseModel):
     teacher_comment: str | None = None
     is_late: bool = False
     is_resubmission_locked: bool = False
+    reviewed_at: datetime | None = None
     submitted_at: datetime
     is_file_available: bool = False
     file_expires_at: datetime | None = None
+
+
+ReviewQueueFilterMode = Literal[
+    "unreviewed",
+    "plagiarism",
+    "needs_manual_review",
+    "late",
+    "all",
+]
+
+
+class ReviewQueueCountsRead(BaseModel):
+    """Живі лічильники фільтрів у робочій черзі перевірки викладача."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    unreviewed: int = Field(..., ge=0)
+    plagiarism: int = Field(..., ge=0)
+    needs_manual_review: int = Field(..., ge=0)
+    late: int = Field(..., ge=0)
+    all: int = Field(..., ge=0)
+
+
+class ReviewQueueItemRead(BaseModel):
+    """Картка актуальної здачі студента в черзі швидкої перевірки викладача."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    submission_id: uuid.UUID
+    student_id: uuid.UUID
+    student_name: str
+    group_id: uuid.UUID | None = None
+    group_name: str | None = None
+    course_id: uuid.UUID
+    course_title: str
+    module_order_index: int = Field(..., ge=1)
+    practical_id: uuid.UUID
+    practical_title: str
+    format_type: PracticalFormat
+    auto_score: float = Field(..., ge=0.0)
+    auto_max_score: float = Field(..., ge=0.0)
+    final_score: float = Field(..., ge=0.0)
+    max_score: float = Field(..., gt=0.0)
+    manual_bonus_max: float = Field(..., ge=0.0)
+    teacher_score_adjustment: float | None = None
+    teacher_comment: str | None = None
+    is_plagiarism_flagged: bool = False
+    plagiarism_reason: str | None = None
+    is_late: bool = False
+    is_resubmission_locked: bool = False
+    needs_rules_review: bool = False
+    reviewed_at: datetime | None = None
+    submitted_at: datetime
+    is_file_available: bool = False
+    file_expires_at: datetime | None = None
+    grading_report: GradingReport
+    raw_code: str | None = None
+
+
+class ReviewQueueResponse(BaseModel):
+    """Відповідь робочої черги перевірки здач викладача з лічильниками фільтрів."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    counts: ReviewQueueCountsRead
+    items: list[ReviewQueueItemRead] = Field(default_factory=list)
+    total: int = Field(..., ge=0)
 
 
 class CriterionErrorStat(BaseModel):

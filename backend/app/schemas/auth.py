@@ -123,6 +123,8 @@ class AcademicGroupRead(AcademicGroupBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    is_archived: bool = False
+    archived_at: datetime | None = None
     assigned_course_ids: list[uuid.UUID] = Field(default_factory=list)
 
 

@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
@@ -17,6 +18,13 @@ from app.core.upload_utils import read_upload_file_limited
 from app.models.course import Course, GroupCourseAssignment
 from app.models.progress import Submission
 from app.models.user import AcademicGroup, User, UserRole
+from app.schemas.audit import (
+    AcademicYearExportRequest,
+    AcademicYearPreviewRead,
+    AcademicYearRolloverRequest,
+    AcademicYearRolloverResult,
+    AuditLogListResponse,
+)
 from app.schemas.auth import (
     AcademicGroupCreate,
     AcademicGroupRead,
@@ -29,6 +37,8 @@ from app.schemas.auth import (
     UserRead,
     UserUpdate,
 )
+from app.services.academic_year_service import ZIP_MEDIA_TYPE, AcademicYearService
+from app.services.audit_service import list_audit_logs, record_audit_event
 from app.services.retention_service import delete_submission_files_for_paths_async
 from app.services.student_import_service import StudentImportService, generate_temp_password
 
@@ -257,16 +267,20 @@ def _raise_user_conflict_from_integrity_error(
 async def list_admin_groups(
     _current_admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    include_archived: Annotated[bool, Query()] = True,
 ) -> list[AcademicGroupRead]:
-    """Повертає перелік усіх академічних груп коледжу разом із призначеними курсами."""
+    """Повертає перелік академічних груп коледжу разом із призначеними курсами."""
     stmt = (
         select(AcademicGroup)
         .options(selectinload(AcademicGroup.course_assignments))
         .order_by(
+            AcademicGroup.is_archived.asc(),
             AcademicGroup.course_year.asc(),
             AcademicGroup.code.asc(),
         )
     )
+    if not include_archived:
+        stmt = stmt.where(AcademicGroup.is_archived.is_(False))
     result = await db.execute(stmt)
     groups = result.scalars().all()
     return [AcademicGroupRead.model_validate(group) for group in groups]
@@ -366,7 +380,7 @@ async def update_admin_group(
 async def update_admin_group_courses(
     group_id: uuid.UUID,
     payload: GroupCourseAssignmentUpdate,
-    _current_admin: AdminUser,
+    current_admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> AcademicGroupRead:
     """Синхронізує перелік навчальних курсів, призначених академічній групі."""
@@ -377,6 +391,7 @@ async def update_admin_group_courses(
     existing_by_course = {
         assignment.course_id: assignment for assignment in group.course_assignments
     }
+    old_course_ids = [str(cid) for cid in sorted(existing_by_course.keys(), key=str)]
 
     for course_id, assignment in list(existing_by_course.items()):
         if course_id not in target_set:
@@ -391,6 +406,24 @@ async def update_admin_group_courses(
                 )
             )
 
+    await record_audit_event(
+        db,
+        actor=current_admin,
+        action="group.courses_update",
+        entity_type="academic_group",
+        entity_id=group.id,
+        summary=(
+            f"Оновлено призначені курси для групи «{group.code}» "
+            f"({len(validated_course_ids)} курс.)"
+        ),
+        details={
+            "group_code": group.code,
+            "old_course_ids": old_course_ids,
+            "new_course_ids": [str(cid) for cid in validated_course_ids],
+            "courses_count": len(validated_course_ids),
+        },
+    )
+
     await db.commit()
     loaded_group = await _get_group_or_404(db, group.id, with_assignments=True)
     return AcademicGroupRead.model_validate(loaded_group)
@@ -403,11 +436,14 @@ async def update_admin_group_courses(
 )
 async def delete_admin_group(
     group_id: uuid.UUID,
-    _current_admin: AdminUser,
+    current_admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Видаляє академічну групу та відв'язує студентів, які до неї належали."""
     group = await _get_group_or_404(db, group_id)
+    group_code = group.code
+    group_specialty = group.specialty
+    group_course_year = group.course_year
 
     await db.execute(
         update(User)
@@ -415,6 +451,22 @@ async def delete_admin_group(
         .values(group_id=None)
     )
     await db.delete(group)
+    await record_audit_event(
+        db,
+        actor=current_admin,
+        action="group.delete",
+        entity_type="academic_group",
+        entity_id=group_id,
+        summary=(
+            f"Видалено академічну групу «{group_code}» "
+            f"({group_course_year} курс, {group_specialty})"
+        ),
+        details={
+            "code": group_code,
+            "specialty": group_specialty,
+            "course_year": group_course_year,
+        },
+    )
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -571,6 +623,11 @@ async def update_admin_user(
             code="INVALID_FULL_NAME",
         )
 
+    old_role = user.role
+    old_group_id = user.group_id
+    old_group_code = user.group.code if user.group is not None else None
+    new_group_code: str | None = old_group_code
+
     target_role = user.role
     if "role" in fields_set and payload.role is not None:
         if user.id == current_admin.id and payload.role != UserRole.ADMIN:
@@ -587,7 +644,10 @@ async def update_admin_user(
     if target_role == UserRole.STUDENT:
         if "group_id" in fields_set:
             if payload.group_id is not None:
-                await _get_group_or_404(db, payload.group_id)
+                loaded_target_group = await _get_group_or_404(db, payload.group_id)
+                new_group_code = loaded_target_group.code
+            else:
+                new_group_code = None
             next_group_id = payload.group_id
         if "list_number" in fields_set:
             next_list_number = payload.list_number
@@ -600,6 +660,7 @@ async def update_admin_user(
     else:
         next_group_id = None
         next_list_number = None
+        new_group_code = None
 
     user.email = next_email
     user.full_name = next_full_name
@@ -612,6 +673,36 @@ async def update_admin_user(
         user.token_version += 1
         if user.id != current_admin.id:
             user.must_change_password = True
+
+    if target_role != old_role or next_group_id != old_group_id:
+        change_parts: list[str] = []
+        if target_role != old_role:
+            change_parts.append(f"роль {old_role.value} → {target_role.value}")
+        if next_group_id != old_group_id:
+            change_parts.append(
+                f"група {old_group_code or '—'} → {new_group_code or '—'}"
+            )
+        await record_audit_event(
+            db,
+            actor=current_admin,
+            action="user.update",
+            entity_type="user",
+            entity_id=user.id,
+            summary=(
+                f"Оновлено користувача «{next_full_name}» ({next_email}): "
+                f"{', '.join(change_parts)}"
+            ),
+            details={
+                "target_email": next_email,
+                "target_full_name": next_full_name,
+                "old_role": old_role.value,
+                "new_role": target_role.value,
+                "old_group_id": str(old_group_id) if old_group_id is not None else None,
+                "new_group_id": str(next_group_id) if next_group_id is not None else None,
+                "old_group_code": old_group_code,
+                "new_group_code": new_group_code,
+            },
+        )
 
     try:
         await db.commit()
@@ -634,7 +725,7 @@ async def update_admin_user(
 )
 async def reset_admin_user_password(
     user_id: uuid.UUID,
-    _current_admin: AdminUser,
+    current_admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     payload: AdminResetPasswordRequest | None = None,
 ) -> AdminResetPasswordResponse:
@@ -649,6 +740,23 @@ async def reset_admin_user_password(
     user.password_hash = await hash_password_async(resolved_password)
     user.token_version += 1
     user.must_change_password = True
+
+    await record_audit_event(
+        db,
+        actor=current_admin,
+        action="user.reset_password",
+        entity_type="user",
+        entity_id=user.id,
+        summary=f"Скинуто пароль користувача «{user.full_name}» ({user.email})",
+        details={
+            "target_email": user.email,
+            "target_full_name": user.full_name,
+            "target_role": user.role.value,
+            "custom_password_provided": bool(
+                payload is not None and payload.new_password is not None
+            ),
+        },
+    )
 
     await db.commit()
     updated_user = await _get_user_with_group_or_404(db, user.id)
@@ -706,7 +814,30 @@ async def delete_admin_user(
         if file_path is not None
     ]
 
+    deleted_email = user.email
+    deleted_full_name = user.full_name
+    deleted_role = user.role.value
+    deleted_group_code = user.group.code if user.group is not None else None
+
     await db.delete(user)
+    await record_audit_event(
+        db,
+        actor=current_admin,
+        action="user.delete",
+        entity_type="user",
+        entity_id=user_id,
+        summary=(
+            f"Видалено користувача «{deleted_full_name}» "
+            f"({deleted_email}, роль: {deleted_role})"
+        ),
+        details={
+            "email": deleted_email,
+            "full_name": deleted_full_name,
+            "role": deleted_role,
+            "group_code": deleted_group_code,
+            "deleted_files_count": len(submission_file_paths),
+        },
+    )
     await db.commit()
 
     if submission_file_paths:
@@ -716,3 +847,84 @@ async def delete_admin_user(
         )
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/audit-logs", response_model=AuditLogListResponse)
+async def get_admin_audit_logs(
+    _current_admin: AdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    action: Annotated[str | None, Query(max_length=64)] = None,
+    entity_type: Annotated[str | None, Query(max_length=64)] = None,
+    search: Annotated[str | None, Query(max_length=128)] = None,
+    date_from: Annotated[datetime | None, Query()] = None,
+    date_to: Annotated[datetime | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> AuditLogListResponse:
+    """Повертає журнал аудиту критичних дій системи з фільтрацією (тільки для admin)."""
+    return await list_audit_logs(
+        db,
+        action=action,
+        entity_type=entity_type,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/academic-year/preview", response_model=AcademicYearPreviewRead)
+async def preview_academic_year_rollover(
+    _current_admin: AdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AcademicYearPreviewRead:
+    """Повертає попередній огляд переходу навчального року (випускні та перехідні групи)."""
+    service = AcademicYearService(db)
+    return await service.get_preview()
+
+
+@router.post(
+    "/academic-year/export-archive",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "ZIP-архів зведених відомостей випускних груп (.xlsx та .pdf)",
+            "content": {
+                ZIP_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}},
+            },
+        },
+        400: {"description": "Немає випускних груп для експорту"},
+    },
+)
+async def export_academic_year_archive(
+    _current_admin: AdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    payload: AcademicYearExportRequest | None = None,
+) -> Response:
+    """Генерує та віддає ZIP-архів відомостей (.xlsx + .pdf) випускних груп 4-го курсу."""
+    service = AcademicYearService(db)
+    zip_bytes, filename = await service.export_graduating_archive(
+        group_ids=payload.group_ids if payload is not None else None,
+    )
+    return Response(
+        content=zip_bytes,
+        media_type=ZIP_MEDIA_TYPE,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
+
+
+@router.post("/academic-year/rollover", response_model=AcademicYearRolloverResult)
+async def execute_academic_year_rollover(
+    payload: AcademicYearRolloverRequest,
+    current_admin: AdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AcademicYearRolloverResult:
+    """Виконує підтверджене завершення навчального року з архівацією випускників."""
+    service = AcademicYearService(db)
+    return await service.execute_rollover(
+        actor=current_admin,
+        payload=payload,
+    )

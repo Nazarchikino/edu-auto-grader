@@ -125,6 +125,8 @@ export interface GroupCourseAssignmentUpdate {
 
 export interface AcademicGroupRead extends AcademicGroupBase {
   id: string;
+  is_archived: boolean;
+  archived_at: string | null;
   assigned_course_ids: string[];
 }
 
@@ -240,9 +242,129 @@ export interface SubmissionRead {
   teacher_comment: string | null;
   is_late: boolean;
   is_resubmission_locked: boolean;
+  reviewed_at: string | null;
   submitted_at: string;
   is_file_available: boolean;
   file_expires_at: string | null;
+}
+
+export const REVIEW_QUEUE_FILTER_MODES = [
+  "unreviewed",
+  "plagiarism",
+  "needs_manual_review",
+  "late",
+  "all",
+] as const;
+
+export type ReviewQueueFilterMode =
+  (typeof REVIEW_QUEUE_FILTER_MODES)[number];
+
+export interface ReviewQueueCountsRead {
+  unreviewed: number;
+  plagiarism: number;
+  needs_manual_review: number;
+  late: number;
+  all: number;
+}
+
+export interface ReviewQueueItemRead {
+  submission_id: string;
+  student_id: string;
+  student_name: string;
+  group_id: string | null;
+  group_name: string | null;
+  course_id: string;
+  course_title: string;
+  module_order_index: number;
+  practical_id: string;
+  practical_title: string;
+  format_type: PracticalFormat;
+  auto_score: number;
+  auto_max_score: number;
+  final_score: number;
+  max_score: number;
+  manual_bonus_max: number;
+  teacher_score_adjustment: number | null;
+  teacher_comment: string | null;
+  is_plagiarism_flagged: boolean;
+  plagiarism_reason: string | null;
+  is_late: boolean;
+  is_resubmission_locked: boolean;
+  needs_rules_review: boolean;
+  reviewed_at: string | null;
+  submitted_at: string;
+  is_file_available: boolean;
+  file_expires_at: string | null;
+  grading_report: GradingReport;
+  raw_code: string | null;
+}
+
+export interface ReviewQueueResponse {
+  counts: ReviewQueueCountsRead;
+  items: ReviewQueueItemRead[];
+  total: number;
+}
+
+export interface AuditLogRead {
+  id: string;
+  actor_id: string | null;
+  actor_email: string;
+  actor_role: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AuditLogListResponse {
+  items: AuditLogRead[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface GraduatingGroupPreviewRead {
+  id: string;
+  name: string;
+  specialty: string;
+  course_year: number;
+  student_count: number;
+  submissions_count: number;
+  files_count: number;
+}
+
+export interface PromotingGroupPreviewRead {
+  id: string;
+  name: string;
+  specialty: string;
+  current_course_year: number;
+  next_course_year: number;
+  student_count: number;
+}
+
+export interface AcademicYearPreviewRead {
+  graduating_groups: GraduatingGroupPreviewRead[];
+  promoting_groups: PromotingGroupPreviewRead[];
+  archived_groups_count: number;
+}
+
+export interface AcademicYearExportRequest {
+  group_ids?: string[] | null;
+}
+
+export interface AcademicYearRolloverRequest {
+  confirm_phrase: string;
+  cleanup_graduating_files: boolean;
+}
+
+export interface AcademicYearRolloverResult {
+  archived_groups_count: number;
+  promoted_groups_count: number;
+  cleaned_files_count: number;
+  archived_group_names: string[];
+  promoted_group_names: string[];
 }
 
 export interface CriterionErrorStat {

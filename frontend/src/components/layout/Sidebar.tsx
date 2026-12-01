@@ -3,11 +3,14 @@ import { NavLink } from "react-router-dom";
 import {
   BookOpen,
   BookOpenCheck,
+  CalendarRange,
+  ClipboardCheck,
   Code2,
   Database,
   FileSpreadsheet,
   FileText,
   GraduationCap,
+  History,
   ShieldCheck,
   SlidersHorizontal,
   TableProperties,
@@ -47,6 +50,12 @@ const ROLE_NAVIGATION_MAP: Record<UserRole, readonly NavigationItem[]> = {
   ],
   teacher: [
     {
+      to: "/teacher/review-queue",
+      label: "Черга здач",
+      description: "Швидка перевірка робіт та оцінювання",
+      icon: ClipboardCheck,
+    },
+    {
       to: "/teacher/courses",
       label: "Конструктор курсів",
       description: "Модулі, лекції та тести-допуски",
@@ -71,6 +80,24 @@ const ROLE_NAVIGATION_MAP: Record<UserRole, readonly NavigationItem[]> = {
       label: "Користувачі та групи",
       description: "Облікові записи, ролі та групи",
       icon: UserCog,
+    },
+    {
+      to: "/admin/audit-logs",
+      label: "Журнал аудиту",
+      description: "Реєстр критичних дій у системі",
+      icon: History,
+    },
+    {
+      to: "/admin/academic-year",
+      label: "Навчальний рік",
+      description: "Архівація випускників і переведення",
+      icon: CalendarRange,
+    },
+    {
+      to: "/teacher/review-queue",
+      label: "Черга здач",
+      description: "Швидка перевірка робіт студентів",
+      icon: ClipboardCheck,
     },
     {
       to: "/teacher/courses",
