@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.core.exceptions import DomainError
 from app.core.security import decode_token
-from app.models.course import Course
+from app.models.course import Course, GroupCourseAssignment
 from app.models.user import User, UserRole
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -118,9 +118,49 @@ def ensure_course_owner_or_admin(
     )
 
 
+async def ensure_student_course_assigned(
+    db: AsyncSession,
+    current_user: User,
+    course_id: uuid.UUID,
+    *,
+    context: dict[str, object] | None = None,
+) -> None:
+    """Перевіряє призначення курсу навчальній групі студента (teacher/admin пропускає)."""
+    if current_user.role != UserRole.STUDENT:
+        return
+
+    error_context: dict[str, object] = {"course_id": str(course_id)}
+    if current_user.group_id is not None:
+        error_context["group_id"] = str(current_user.group_id)
+    if context is not None:
+        error_context.update(context)
+
+    if current_user.group_id is None:
+        raise DomainError(
+            "Цей курс не призначено вашій навчальній групі.",
+            code="COURSE_NOT_ASSIGNED_TO_GROUP",
+            status_code=403,
+            context=error_context,
+        )
+
+    stmt = select(GroupCourseAssignment.id).where(
+        GroupCourseAssignment.group_id == current_user.group_id,
+        GroupCourseAssignment.course_id == course_id,
+    )
+    result = await db.execute(stmt)
+    if result.scalar_one_or_none() is None:
+        raise DomainError(
+            "Цей курс не призначено вашій навчальній групі.",
+            code="COURSE_NOT_ASSIGNED_TO_GROUP",
+            status_code=403,
+            context=error_context,
+        )
+
+
 __all__ = [
     "bearer_scheme",
     "ensure_course_owner_or_admin",
+    "ensure_student_course_assigned",
     "get_current_user",
     "get_db",
     "require_role",

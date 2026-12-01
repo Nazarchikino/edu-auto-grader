@@ -13,6 +13,7 @@ import {
   AlertCircle,
   AlertTriangle,
   BookMarked,
+  BookOpen,
   Building2,
   CheckCircle2,
   Download,
@@ -44,12 +45,14 @@ import {
   type AcademicGroupCreate,
   type AcademicGroupRead,
   type AcademicGroupUpdate,
+  type GroupCourseAssignmentUpdate,
   type StudentImportResponse,
   type UserCreate,
   type UserRead,
   type UserRole,
   type UserUpdate,
 } from "../../types/api";
+import type { CourseRead, CourseSlug } from "../../types/course";
 
 type AdminTab = "users" | "groups";
 type RoleFilter = "all" | UserRole;
@@ -108,6 +111,28 @@ const ROLE_META: Record<
 
 const COURSE_YEARS: readonly AcademicCourseYear[] = ACADEMIC_COURSE_YEARS;
 
+const COURSE_SLUG_BADGES: Record<
+  CourseSlug,
+  { shortLabel: string; badgeClass: string }
+> = {
+  word: {
+    shortLabel: "Word",
+    badgeClass: "border-blue-200 bg-blue-50 text-blue-700",
+  },
+  excel: {
+    shortLabel: "Excel",
+    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  },
+  access: {
+    shortLabel: "Access",
+    badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+  html: {
+    shortLabel: "HTML5",
+    badgeClass: "border-violet-200 bg-violet-50 text-violet-700",
+  },
+};
+
 function isAcademicCourseYear(value: number): value is AcademicCourseYear {
   return (ACADEMIC_COURSE_YEARS as readonly number[]).includes(value);
 }
@@ -119,6 +144,11 @@ async function fetchAdminUsers(): Promise<UserRead[]> {
 
 async function fetchAdminGroups(): Promise<AcademicGroupRead[]> {
   const response = await apiClient.get<AcademicGroupRead[]>("/admin/groups");
+  return response.data;
+}
+
+async function fetchCourses(): Promise<CourseRead[]> {
+  const response = await apiClient.get<CourseRead[]>("/courses");
   return response.data;
 }
 
@@ -263,6 +293,14 @@ export function AdminUsersPage(): ReactElement {
   // Модальні вікна
   const [userModal, setUserModal] = useState<UserModalState | null>(null);
   const [groupModal, setGroupModal] = useState<GroupModalState | null>(null);
+  const [assignCoursesGroup, setAssignCoursesGroup] =
+    useState<AcademicGroupRead | null>(null);
+  const [assignCoursesSelection, setAssignCoursesSelection] = useState<
+    string[]
+  >([]);
+  const [assignCoursesError, setAssignCoursesError] = useState<string | null>(
+    null
+  );
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
 
@@ -288,6 +326,7 @@ export function AdminUsersPage(): ReactElement {
   const [groupCode, setGroupCode] = useState<string>("");
   const [groupSpecialty, setGroupSpecialty] = useState<string>("");
   const [groupCourseYear, setGroupCourseYear] = useState<string>("1");
+  const [groupCourseIds, setGroupCourseIds] = useState<string[]>([]);
   const [groupFormError, setGroupFormError] = useState<string | null>(null);
 
   const {
@@ -314,6 +353,11 @@ export function AdminUsersPage(): ReactElement {
     queryFn: fetchAdminGroups,
   });
 
+  const { data: courses = [] } = useQuery<CourseRead[]>({
+    queryKey: ["courses"],
+    queryFn: fetchCourses,
+  });
+
   // Закриття модалок за клавішею Escape
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -322,6 +366,8 @@ export function AdminUsersPage(): ReactElement {
       }
       if (deleteTarget !== null) {
         setDeleteTarget(null);
+      } else if (assignCoursesGroup !== null) {
+        setAssignCoursesGroup(null);
       } else if (isImportModalOpen) {
         setIsImportModalOpen(false);
       } else if (userModal !== null) {
@@ -332,9 +378,22 @@ export function AdminUsersPage(): ReactElement {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [deleteTarget, groupModal, isImportModalOpen, userModal]);
+  }, [
+    assignCoursesGroup,
+    deleteTarget,
+    groupModal,
+    isImportModalOpen,
+    userModal,
+  ]);
 
   // Допоміжні довідники та агрегації
+  const courseById = useMemo<Record<string, CourseRead>>(() => {
+    const map: Record<string, CourseRead> = {};
+    for (const course of courses) {
+      map[course.id] = course;
+    }
+    return map;
+  }, [courses]);
   const groupById = useMemo<Record<string, AcademicGroupRead>>(() => {
     const map: Record<string, AcademicGroupRead> = {};
     for (const group of groups) {
@@ -477,6 +536,7 @@ export function AdminUsersPage(): ReactElement {
       queryClient.invalidateQueries({ queryKey: ["admin-users"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-groups"] }),
       queryClient.invalidateQueries({ queryKey: ["academic-groups"] }),
+      queryClient.invalidateQueries({ queryKey: ["courses"] }),
     ]);
   };
 
@@ -606,6 +666,39 @@ export function AdminUsersPage(): ReactElement {
     onError: (error: unknown) => {
       setGroupFormError(
         extractApiErrorMessage(error, "Не вдалося оновити академічну групу.")
+      );
+    },
+  });
+
+  const updateGroupCoursesMutation = useMutation({
+    mutationFn: async ({
+      groupId,
+      payload,
+    }: {
+      groupId: string;
+      payload: GroupCourseAssignmentUpdate;
+    }): Promise<AcademicGroupRead> => {
+      const response = await apiClient.put<AcademicGroupRead>(
+        `/admin/groups/${groupId}/courses`,
+        payload
+      );
+      return response.data;
+    },
+    onSuccess: async (updated) => {
+      await invalidateAdminCaches();
+      setAssignCoursesGroup(null);
+      setAssignCoursesError(null);
+      setFeedback({
+        type: "success",
+        text: `Призначені курси для групи «${updated.code}» оновлено (${updated.assigned_course_ids.length}).`,
+      });
+    },
+    onError: (error: unknown) => {
+      setAssignCoursesError(
+        extractApiErrorMessage(
+          error,
+          "Не вдалося зберегти призначення курсів для групи."
+        )
       );
     },
   });
@@ -800,6 +893,7 @@ export function AdminUsersPage(): ReactElement {
     setGroupCourseYear(
       courseYearFilter !== "all" ? String(courseYearFilter) : "1"
     );
+    setGroupCourseIds([]);
     setGroupModal({ mode: "create", targetGroup: null });
   };
 
@@ -809,7 +903,44 @@ export function AdminUsersPage(): ReactElement {
     setGroupCode(target.code);
     setGroupSpecialty(target.specialty);
     setGroupCourseYear(String(target.course_year));
+    setGroupCourseIds(target.assigned_course_ids);
     setGroupModal({ mode: "edit", targetGroup: target });
+  };
+
+  const openAssignCoursesModal = (target: AcademicGroupRead): void => {
+    setFeedback(null);
+    setAssignCoursesError(null);
+    setAssignCoursesSelection([...target.assigned_course_ids]);
+    setAssignCoursesGroup(target);
+  };
+
+  const toggleGroupCourseSelection = (
+    courseId: string,
+    target: "create" | "assign"
+  ): void => {
+    const updater = (prev: string[]): string[] =>
+      prev.includes(courseId)
+        ? prev.filter((id) => id !== courseId)
+        : [...prev, courseId];
+    if (target === "create") {
+      setGroupCourseIds(updater);
+    } else {
+      setAssignCoursesSelection(updater);
+    }
+  };
+
+  const handleSubmitAssignCourses = (
+    event: FormEvent<HTMLFormElement>
+  ): void => {
+    event.preventDefault();
+    if (assignCoursesGroup === null) {
+      return;
+    }
+    setAssignCoursesError(null);
+    updateGroupCoursesMutation.mutate({
+      groupId: assignCoursesGroup.id,
+      payload: { course_ids: assignCoursesSelection },
+    });
   };
 
   const suggestNextListNumber = (): void => {
@@ -933,6 +1064,7 @@ export function AdminUsersPage(): ReactElement {
         code: cleanedCode,
         specialty: cleanedSpecialty,
         course_year: parsedYear,
+        course_ids: groupCourseIds,
       });
       return;
     }
@@ -1691,9 +1823,42 @@ export function AdminUsersPage(): ReactElement {
                       <p className="mt-3 text-sm leading-snug text-slate-600">
                         {group.specialty}
                       </p>
+
+                      {/* Призначені навчальні курси */}
+                      <div className="mt-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {group.assigned_course_ids.length === 0 ? (
+                            <span className="inline-flex items-center rounded-full border border-dashed border-slate-300 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+                              Курси не призначено
+                            </span>
+                          ) : (
+                            group.assigned_course_ids.map((courseId) => {
+                              const matchedCourse = courseById[courseId];
+                              const slugMeta =
+                                matchedCourse !== undefined
+                                  ? COURSE_SLUG_BADGES[matchedCourse.slug]
+                                  : null;
+                              return (
+                                <span
+                                  key={courseId}
+                                  title={matchedCourse?.title ?? courseId}
+                                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                                    slugMeta?.badgeClass ??
+                                    "border-slate-200 bg-slate-100 text-slate-700"
+                                  }`}
+                                >
+                                  {slugMeta?.shortLabel ??
+                                    matchedCourse?.title ??
+                                    "Курс"}
+                                </span>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-100 pt-3.5">
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3.5">
                       <button
                         type="button"
                         onClick={() => handleInspectGroupStudents(group.id)}
@@ -1702,7 +1867,16 @@ export function AdminUsersPage(): ReactElement {
                         Студенти групи →
                       </button>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openAssignCoursesModal(group)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100"
+                          title={`Призначити навчальні курси для групи ${group.code}`}
+                        >
+                          <BookOpen className="h-3.5 w-3.5" />
+                          Курси
+                        </button>
                         <button
                           type="button"
                           onClick={() => openImportModal(group.id)}
@@ -2104,6 +2278,71 @@ export function AdminUsersPage(): ReactElement {
                 </datalist>
               </div>
 
+              {groupModal.mode === "create" && courses.length > 0 && (
+                <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Призначені навчальні курси ({groupCourseIds.length} із{" "}
+                      {courses.length})
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGroupCourseIds(courses.map((c) => c.id))
+                        }
+                        className="font-semibold text-indigo-600 hover:text-indigo-800"
+                      >
+                        Обрати всі
+                      </button>
+                      <span className="text-slate-300">•</span>
+                      <button
+                        type="button"
+                        onClick={() => setGroupCourseIds([])}
+                        className="font-semibold text-slate-500 hover:text-slate-700"
+                      >
+                        Очистити
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {courses.map((course) => {
+                      const isChecked = groupCourseIds.includes(course.id);
+                      const slugMeta = COURSE_SLUG_BADGES[course.slug];
+                      return (
+                        <label
+                          key={course.id}
+                          className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                            isChecked
+                              ? "border-indigo-300 bg-white text-slate-900 shadow-2xs"
+                              : "border-slate-200 bg-white/70 text-slate-600 hover:border-slate-300"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() =>
+                              toggleGroupCourseSelection(course.id, "create")
+                            }
+                            className="h-4 w-4 rounded accent-indigo-600"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <span
+                              className={`inline-flex rounded border px-1.5 py-0.2 text-[10px] font-bold ${slugMeta.badgeClass}`}
+                            >
+                              {slugMeta.shortLabel}
+                            </span>
+                            <p className="mt-0.5 truncate font-medium text-slate-800">
+                              {course.title}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 pt-4">
                 <button
                   type="button"
@@ -2124,6 +2363,156 @@ export function AdminUsersPage(): ReactElement {
                   {groupModal.mode === "create"
                     ? "Створити групу"
                     : "Зберегти зміни"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* МОДАЛКА: Призначення навчальних курсів академічній групі */}
+      {assignCoursesGroup !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assign-courses-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                  <BookOpen className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3
+                    id="assign-courses-modal-title"
+                    className="text-base font-bold text-slate-900"
+                  >
+                    Призначити курси групі «{assignCoursesGroup.code}»
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Студенти цієї групи бачитимуть і зможуть здавати лише обрані
+                    дисципліни
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignCoursesGroup(null)}
+                disabled={updateGroupCoursesMutation.isPending}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+                aria-label="Закрити вікно призначення курсів"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSubmitAssignCourses}
+              className="space-y-4 p-6"
+            >
+              {assignCoursesError !== null && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{assignCoursesError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">
+                  Обрано дисциплін: {assignCoursesSelection.length} із{" "}
+                  {courses.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAssignCoursesSelection(courses.map((c) => c.id))
+                    }
+                    className="font-semibold text-indigo-600 hover:text-indigo-800"
+                  >
+                    Обрати всі
+                  </button>
+                  <span className="text-slate-300">•</span>
+                  <button
+                    type="button"
+                    onClick={() => setAssignCoursesSelection([])}
+                    className="font-semibold text-slate-500 hover:text-slate-700"
+                  >
+                    Зняти всі
+                  </button>
+                </div>
+              </div>
+
+              {courses.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+                  У системі ще не створено жодного навчального курсу.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {courses.map((course) => {
+                    const isChecked = assignCoursesSelection.includes(
+                      course.id
+                    );
+                    const slugMeta = COURSE_SLUG_BADGES[course.slug];
+                    return (
+                      <label
+                        key={course.id}
+                        className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors ${
+                          isChecked
+                            ? "border-indigo-300 bg-indigo-50/50"
+                            : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            toggleGroupCourseSelection(course.id, "assign")
+                          }
+                          className="mt-0.5 h-4 w-4 rounded accent-indigo-600"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${slugMeta.badgeClass}`}
+                            >
+                              {slugMeta.shortLabel}
+                            </span>
+                            <span className="text-xs font-bold text-slate-900">
+                              {course.title}
+                            </span>
+                          </div>
+                          <p className="mt-1 line-clamp-1 text-[11px] text-slate-500">
+                            {course.description} • Модулів:{" "}
+                            {course.total_modules}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setAssignCoursesGroup(null)}
+                  disabled={updateGroupCoursesMutation.isPending}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Скасувати
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateGroupCoursesMutation.isPending}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {updateGroupCoursesMutation.isPending && (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  )}
+                  Зберегти курси
                 </button>
               </div>
             </form>

@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Award,
   BarChart3,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Download,
@@ -21,6 +22,7 @@ import {
   FileSpreadsheet,
   FileWarning,
   Loader2,
+  Lock,
   MessageSquareQuote,
   RefreshCw,
   RotateCcw,
@@ -30,6 +32,8 @@ import {
   ShieldCheck,
   Sparkles,
   TableProperties,
+  Trash2,
+  Unlock,
   Users,
   X,
 } from "lucide-react";
@@ -42,6 +46,9 @@ import type {
   ExportFormat,
   GroupJournalRead,
   GroupJournalRow,
+  GroupPracticalDeadlineItemRead,
+  GroupPracticalDeadlinesUpdateRequest,
+  GroupPracticalDeadlineUpsertItem,
   ManualGradeUpdateRequest,
   SubmissionRead,
 } from "../../types/api";
@@ -61,6 +68,45 @@ interface PracticalColumnMeta {
   formatType: PracticalFormat | null;
   maxScore: number;
   needsRulesReview: boolean;
+}
+
+interface DeadlineDraftRow {
+  practical_id: string;
+  module_order_index: number;
+  module_title: string;
+  practical_title: string;
+  available_from: string;
+  due_date: string;
+  hard_deadline: string;
+  max_attempts: string;
+}
+
+function isoUtcToDateTimeLocal(isoString: string | null): string {
+  if (isoString === null) {
+    return "";
+  }
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) {
+    return "";
+  }
+  const yyyy = String(parsed.getFullYear());
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  const hh = String(parsed.getHours()).padStart(2, "0");
+  const min = String(parsed.getMinutes()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+}
+
+function dateTimeLocalToIsoUtc(localValue: string): string | null {
+  const trimmed = localValue.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return parsed.toISOString();
 }
 
 function formatCompactPoints(value: number): string {
@@ -155,6 +201,16 @@ async function fetchSubmissionDetail(
 ): Promise<SubmissionRead> {
   const response = await apiClient.get<SubmissionRead>(
     `/submissions/${submissionId}`
+  );
+  return response.data;
+}
+
+async function fetchCourseGroupDeadlines(
+  courseId: string,
+  groupId: string
+): Promise<GroupPracticalDeadlineItemRead[]> {
+  const response = await apiClient.get<GroupPracticalDeadlineItemRead[]>(
+    `/courses/${courseId}/groups/${groupId}/deadlines`
   );
   return response.data;
 }
@@ -284,7 +340,19 @@ export function GroupJournalPage(): ReactElement {
     number | null
   >(null);
   const [teacherCommentInput, setTeacherCommentInput] = useState<string>("");
+  const [lockResubmissionInput, setLockResubmissionInput] =
+    useState<boolean>(true);
   const teacherCommentInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Стан модального вікна налаштування дедлайнів групи
+  const [isDeadlinesModalOpen, setIsDeadlinesModalOpen] =
+    useState<boolean>(false);
+  const [deadlineDraftRows, setDeadlineDraftRows] = useState<
+    DeadlineDraftRow[]
+  >([]);
+  const [deadlinesFormError, setDeadlinesFormError] = useState<string | null>(
+    null
+  );
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(
     null
   );
@@ -356,17 +424,69 @@ export function GroupJournalPage(): ReactElement {
     enabled: selectedSubmissionId !== null,
   });
 
+  // Завантаження дедлайнів практичних робіт курсу для обраної групи
+  const {
+    data: courseGroupDeadlines,
+    isLoading: isLoadingDeadlines,
+    isError: isDeadlinesError,
+    error: deadlinesError,
+  } = useQuery<GroupPracticalDeadlineItemRead[]>({
+    queryKey: ["group-deadlines", selectedCourseId, selectedGroupId],
+    queryFn: () =>
+      fetchCourseGroupDeadlines(selectedCourseId, selectedGroupId ?? ""),
+    enabled:
+      isDeadlinesModalOpen &&
+      selectedGroupId !== null &&
+      selectedCourseId !== "all",
+  });
+
+  useEffect(() => {
+    if (!isDeadlinesModalOpen || courseGroupDeadlines === undefined) {
+      return;
+    }
+    setDeadlineDraftRows(
+      courseGroupDeadlines.map((item) => ({
+        practical_id: item.practical_id,
+        module_order_index: item.module_order_index,
+        module_title: item.module_title,
+        practical_title: item.practical_title,
+        available_from: isoUtcToDateTimeLocal(item.available_from),
+        due_date: isoUtcToDateTimeLocal(item.due_date),
+        hard_deadline: isoUtcToDateTimeLocal(item.hard_deadline),
+        max_attempts:
+          item.max_attempts !== null ? String(item.max_attempts) : "",
+      }))
+    );
+    setDeadlinesFormError(null);
+  }, [courseGroupDeadlines, isDeadlinesModalOpen]);
+
+  // Закриття модалки дедлайнів за Escape
+  useEffect(() => {
+    if (!isDeadlinesModalOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setIsDeadlinesModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isDeadlinesModalOpen]);
+
   // Синхронізація полів форми ручного коригування оцінки
   useEffect(() => {
     if (activeSubmission === undefined) {
       setManualScoreInput("");
       setPendingScoreAdjustment(null);
       setTeacherCommentInput("");
+      setLockResubmissionInput(true);
       return;
     }
     setManualScoreInput(activeSubmission.final_score.toFixed(1));
     setPendingScoreAdjustment(null);
     setTeacherCommentInput(activeSubmission.teacher_comment ?? "");
+    setLockResubmissionInput(true);
   }, [activeSubmission]);
 
   // Скидання локальної помилки завантаження при зміні вибраної здачі
@@ -499,6 +619,147 @@ export function GroupJournalPage(): ReactElement {
     };
   }, [journal]);
 
+  // Мутація збереження групових дедлайнів практичних робіт
+  const saveDeadlinesMutation = useMutation<
+    GroupPracticalDeadlineItemRead[],
+    unknown,
+    {
+      courseId: string;
+      groupId: string;
+      payload: GroupPracticalDeadlinesUpdateRequest;
+    }
+  >({
+    mutationFn: async ({ courseId, groupId, payload }) => {
+      const response = await apiClient.put<GroupPracticalDeadlineItemRead[]>(
+        `/courses/${courseId}/groups/${groupId}/deadlines`,
+        payload
+      );
+      return response.data;
+    },
+    onSuccess: (_saved, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["group-deadlines", variables.courseId, variables.groupId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["courses"] });
+      setIsDeadlinesModalOpen(false);
+      setDeadlinesFormError(null);
+      setFeedbackBanner({
+        type: "success",
+        text: `Дедлайни практичних робіт для групи ${journal?.group_code ?? ""} успішно збережено.`,
+      });
+    },
+    onError: (err) => {
+      setDeadlinesFormError(
+        extractApiErrorMessage(err, "Не вдалося зберегти дедлайни групи.")
+      );
+    },
+  });
+
+  const handleUpdateDeadlineRowField = (
+    practicalId: string,
+    field: "available_from" | "due_date" | "hard_deadline" | "max_attempts",
+    value: string
+  ): void => {
+    setDeadlinesFormError(null);
+    setDeadlineDraftRows((prev) =>
+      prev.map((row) =>
+        row.practical_id === practicalId ? { ...row, [field]: value } : row
+      )
+    );
+  };
+
+  const handleClearDeadlineRow = (practicalId: string): void => {
+    setDeadlinesFormError(null);
+    setDeadlineDraftRows((prev) =>
+      prev.map((row) =>
+        row.practical_id === practicalId
+          ? {
+              ...row,
+              available_from: "",
+              due_date: "",
+              hard_deadline: "",
+              max_attempts: "",
+            }
+          : row
+      )
+    );
+  };
+
+  const handleSubmitDeadlinesForm = (
+    event: FormEvent<HTMLFormElement>
+  ): void => {
+    event.preventDefault();
+    if (selectedGroupId === null || selectedCourseId === "all") {
+      return;
+    }
+    setDeadlinesFormError(null);
+
+    const items: GroupPracticalDeadlineUpsertItem[] = [];
+    for (const row of deadlineDraftRows) {
+      const availableFromIso = dateTimeLocalToIsoUtc(row.available_from);
+      const dueDateIso = dateTimeLocalToIsoUtc(row.due_date);
+      const hardDeadlineIso = dateTimeLocalToIsoUtc(row.hard_deadline);
+
+      if (
+        availableFromIso !== null &&
+        dueDateIso !== null &&
+        new Date(availableFromIso).getTime() > new Date(dueDateIso).getTime()
+      ) {
+        setDeadlinesFormError(
+          `Тема №${row.module_order_index}: дата відкриття не може бути пізнішою за м'який дедлайн.`
+        );
+        return;
+      }
+      if (
+        dueDateIso !== null &&
+        hardDeadlineIso !== null &&
+        new Date(dueDateIso).getTime() > new Date(hardDeadlineIso).getTime()
+      ) {
+        setDeadlinesFormError(
+          `Тема №${row.module_order_index}: м'який дедлайн не може бути пізнішим за жорстке закриття.`
+        );
+        return;
+      }
+      if (
+        availableFromIso !== null &&
+        hardDeadlineIso !== null &&
+        new Date(availableFromIso).getTime() >
+          new Date(hardDeadlineIso).getTime()
+      ) {
+        setDeadlinesFormError(
+          `Тема №${row.module_order_index}: дата відкриття не може бути пізнішою за жорстке закриття.`
+        );
+        return;
+      }
+
+      let parsedMaxAttempts: number | null = null;
+      if (row.max_attempts.trim().length > 0) {
+        const numeric = Number(row.max_attempts.trim());
+        if (!Number.isInteger(numeric) || numeric < 1) {
+          setDeadlinesFormError(
+            `Тема №${row.module_order_index}: ліміт спроб має бути цілим числом >= 1.`
+          );
+          return;
+        }
+        parsedMaxAttempts = numeric;
+      }
+
+      items.push({
+        practical_id: row.practical_id,
+        available_from: availableFromIso,
+        due_date: dueDateIso,
+        hard_deadline: hardDeadlineIso,
+        max_attempts: parsedMaxAttempts,
+      });
+    }
+
+    saveDeadlinesMutation.mutate({
+      courseId: selectedCourseId,
+      groupId: selectedGroupId,
+      payload: { deadlines: items },
+    });
+  };
+
   // Мутація ручного коригування оцінки та коментаря PATCH /submissions/{id}/grade
   const updateGradeMutation = useMutation<
     SubmissionRead,
@@ -586,10 +847,12 @@ export function GroupJournalPage(): ReactElement {
         ? {
             teacher_score_adjustment: pendingScoreAdjustment,
             teacher_comment: normalizedComment,
+            lock_resubmission: lockResubmissionInput,
           }
         : {
             final_score: parsedScore,
             teacher_comment: normalizedComment,
+            lock_resubmission: lockResubmissionInput,
           },
     });
   };
@@ -961,6 +1224,28 @@ export function GroupJournalPage(): ReactElement {
                 ))}
               </select>
             </div>
+            {/* Кнопка налаштування дедлайнів для обраної групи та курсу */}
+            <div className="self-end">
+              <button
+                type="button"
+                disabled={
+                  selectedGroupId === null || selectedCourseId === "all"
+                }
+                onClick={() => {
+                  setDeadlinesFormError(null);
+                  setIsDeadlinesModalOpen(true);
+                }}
+                title={
+                  selectedCourseId === "all"
+                    ? "Оберіть конкретну навчальну дисципліну, щоб налаштувати дедлайни групи"
+                    : "Налаштувати дати відкриття, дедлайни та ліміт спроб для обраної групи"
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-800 shadow-2xs transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+              >
+                <CalendarClock className="h-4 w-4" />
+                <span>Дедлайни групи</span>
+              </button>
+            </div>
           </div>
 
           {/* Пошук студента та прапорець плагіату */}
@@ -1215,11 +1500,30 @@ export function GroupJournalPage(): ReactElement {
                                           / {formatCompactPoints(cellMaxScore)}
                                         </span>
                                       </span>
-                                      <PlagiarismBadge
-                                        isFlagged={cell.is_plagiarism_flagged}
-                                        reason={cell.plagiarism_reason}
-                                        variant="compact"
-                                      />
+                                      <div className="flex items-center gap-1">
+                                        {cell.is_late && (
+                                          <span
+                                            title="Здано із запізненням (після м'якого дедлайну)"
+                                            className="inline-flex items-center gap-0.5 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800"
+                                          >
+                                            <Clock className="h-3 w-3 shrink-0 text-amber-600" />
+                                            <span>Запізн.</span>
+                                          </span>
+                                        )}
+                                        {cell.is_resubmission_locked && (
+                                          <span
+                                            title="Оцінку затверджено викладачем — повторну здачу заблоковано"
+                                            className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-slate-100 p-0.5 text-slate-700"
+                                          >
+                                            <Lock className="h-3 w-3 shrink-0" />
+                                          </span>
+                                        )}
+                                        <PlagiarismBadge
+                                          isFlagged={cell.is_plagiarism_flagged}
+                                          reason={cell.plagiarism_reason}
+                                          variant="compact"
+                                        />
+                                      </div>
                                     </div>
 
                                     <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500">
@@ -1298,6 +1602,24 @@ export function GroupJournalPage(): ReactElement {
                       <Edit3 className="h-3.5 w-3.5" />
                       Інспекція роботи та ручне коригування оцінки
                     </span>
+                    {activeSubmission?.is_late && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                        <Clock className="h-3.5 w-3.5 text-amber-600" />
+                        <span>Здано із запізненням</span>
+                      </span>
+                    )}
+                    {activeSubmission !== undefined &&
+                      (activeSubmission.is_resubmission_locked ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                          <Lock className="h-3.5 w-3.5 text-slate-600" />
+                          <span>Перездачу заблоковано</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                          <Unlock className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>Перездача дозволена</span>
+                        </span>
+                      ))}
                     {activeSubmission !== undefined &&
                       practicalMetaMap[activeSubmission.practical_id]
                         ?.needsRulesReview && (
@@ -1614,11 +1936,32 @@ export function GroupJournalPage(): ReactElement {
                       </div>
                     </div>
 
-                    <div className="flex justify-end">
+                    <div className="flex flex-col justify-between gap-3 border-t border-slate-200/80 pt-3.5 sm:flex-row sm:items-center">
+                      <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={lockResubmissionInput}
+                          onChange={(e) =>
+                            setLockResubmissionInput(e.target.checked)
+                          }
+                          className="mt-0.5 h-4 w-4 rounded accent-blue-600"
+                        />
+                        <span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                            <Lock className="h-3.5 w-3.5 text-slate-500" />
+                            Заблокувати повторну здачу після затвердження оцінки
+                          </span>
+                          <span className="mt-0.5 block text-[11px] text-slate-500">
+                            Зніміть галочку, якщо повертаєте роботу студенту на
+                            доопрацювання (розблокує повторну здачу).
+                          </span>
+                        </span>
+                      </label>
+
                       <button
                         type="submit"
                         disabled={updateGradeMutation.isPending}
-                        className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700 disabled:opacity-60"
+                        className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700 disabled:opacity-60"
                       >
                         <Save className="h-4 w-4" />
                         <span>
@@ -1738,6 +2081,236 @@ export function GroupJournalPage(): ReactElement {
           </section>
         </>
       )}
+
+      {/* Модальне вікно налаштування групових дедлайнів практичних робіт */}
+      {isDeadlinesModalOpen &&
+        selectedGroupId !== null &&
+        selectedCourseId !== "all" && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="group-deadlines-modal-title"
+          >
+            <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                    <CalendarClock className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3
+                      id="group-deadlines-modal-title"
+                      className="text-base font-bold text-slate-900"
+                    >
+                      Дедлайни групи {journal?.group_code ?? ""} •{" "}
+                      {courseList.find((c) => c.id === selectedCourseId)
+                        ?.title ?? "Курс"}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Налаштуйте часові вікна прийому та ліміт спроб для кожної
+                      практичної роботи (час у вашому локальному поясі
+                      автоматично зберігається у UTC).
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsDeadlinesModalOpen(false)}
+                  disabled={saveDeadlinesMutation.isPending}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+                  aria-label="Закрити вікно дедлайнів"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleSubmitDeadlinesForm}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                  {deadlinesFormError !== null && (
+                    <div
+                      className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
+                      role="alert"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{deadlinesFormError}</span>
+                    </div>
+                  )}
+
+                  {isLoadingDeadlines ? (
+                    <div className="flex items-center justify-center py-12 text-xs text-slate-500">
+                      <Loader2 className="mr-2 h-5 w-5 animate-spin text-indigo-600" />
+                      Завантаження налаштувань дедлайнів...
+                    </div>
+                  ) : isDeadlinesError ? (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-700">
+                      {extractApiErrorMessage(
+                        deadlinesError,
+                        "Не вдалося завантажити дедлайни курсу для цієї групи."
+                      )}
+                    </div>
+                  ) : deadlineDraftRows.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
+                      У цьому курсі ще немає практичних робіт.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto rounded-xl border border-slate-200">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                            <th className="px-3 py-2.5 min-w-[200px]">
+                              Практична робота
+                            </th>
+                            <th className="px-3 py-2.5 min-w-[175px]">
+                              Відкриття
+                            </th>
+                            <th className="px-3 py-2.5 min-w-[175px]">
+                              М&apos;який дедлайн
+                            </th>
+                            <th className="px-3 py-2.5 min-w-[175px]">
+                              Жорстке закриття
+                            </th>
+                            <th className="px-3 py-2.5 w-28">Ліміт спроб</th>
+                            <th className="px-3 py-2.5 w-20 text-right">Дії</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {deadlineDraftRows.map((row) => (
+                            <tr
+                              key={row.practical_id}
+                              className="hover:bg-slate-50/60"
+                            >
+                              <td className="px-3 py-2.5 align-middle">
+                                <span className="inline-flex rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                                  Тема №{row.module_order_index}
+                                </span>
+                                <p className="mt-1 font-semibold text-slate-900">
+                                  {row.practical_title}
+                                </p>
+                              </td>
+                              <td className="px-3 py-2.5 align-middle">
+                                <input
+                                  type="datetime-local"
+                                  aria-label={`Відкриття для теми ${row.module_order_index}`}
+                                  value={row.available_from}
+                                  onChange={(e) =>
+                                    handleUpdateDeadlineRowField(
+                                      row.practical_id,
+                                      "available_from",
+                                      e.target.value
+                                    )
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </td>
+                              <td className="px-3 py-2.5 align-middle">
+                                <input
+                                  type="datetime-local"
+                                  aria-label={`М'який дедлайн для теми ${row.module_order_index}`}
+                                  value={row.due_date}
+                                  onChange={(e) =>
+                                    handleUpdateDeadlineRowField(
+                                      row.practical_id,
+                                      "due_date",
+                                      e.target.value
+                                    )
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </td>
+                              <td className="px-3 py-2.5 align-middle">
+                                <input
+                                  type="datetime-local"
+                                  aria-label={`Жорстке закриття для теми ${row.module_order_index}`}
+                                  value={row.hard_deadline}
+                                  onChange={(e) =>
+                                    handleUpdateDeadlineRowField(
+                                      row.practical_id,
+                                      "hard_deadline",
+                                      e.target.value
+                                    )
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </td>
+                              <td className="px-3 py-2.5 align-middle">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  aria-label={`Ліміт спроб для теми ${row.module_order_index}`}
+                                  value={row.max_attempts}
+                                  onChange={(e) =>
+                                    handleUpdateDeadlineRowField(
+                                      row.practical_id,
+                                      "max_attempts",
+                                      e.target.value
+                                    )
+                                  }
+                                  placeholder="Без ліміту"
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </td>
+                              <td className="px-3 py-2.5 text-right align-middle">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleClearDeadlineRow(row.practical_id)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
+                                  title="Очистити рядок"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-6 py-4">
+                  <p className="text-[11px] text-slate-500">
+                    Порядок дат: Відкриття ≤ М&apos;який дедлайн ≤ Жорстке
+                    закриття. Порожні поля означають відсутність обмежень.
+                  </p>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsDeadlinesModalOpen(false)}
+                      disabled={saveDeadlinesMutation.isPending}
+                      className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Скасувати
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={
+                        saveDeadlinesMutation.isPending ||
+                        isLoadingDeadlines ||
+                        isDeadlinesError ||
+                        deadlineDraftRows.length === 0
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {saveDeadlinesMutation.isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      <span>Зберегти дедлайни</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Award,
   BookOpen,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Code2,
@@ -22,11 +23,11 @@ import {
 import apiClient from "../../api/client";
 import { extractApiErrorMessage, useAuth } from "../../context/AuthContext";
 import {
-  COURSE_SLUGS,
   type CourseRead,
   type CourseSlug,
   type ModuleSummaryRead,
   type PracticalFormat,
+  type StudentDeadlineInfoRead,
 } from "../../types/course";
 
 interface CourseVisualMeta {
@@ -95,6 +96,108 @@ type FilterOption = "all" | CourseSlug;
 async function fetchCourses(): Promise<CourseRead[]> {
   const response = await apiClient.get<CourseRead[]>("/courses");
   return response.data;
+}
+
+function formatDeadlineDateTime(isoString: string | null): string | null {
+  if (isoString === null) {
+    return null;
+  }
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const yyyy = parsed.getFullYear();
+  const hh = String(parsed.getHours()).padStart(2, "0");
+  const min = String(parsed.getMinutes()).padStart(2, "0");
+  return `${dd}.${mm}.${yyyy} ${hh}:${min}`;
+}
+
+function renderDeadlineBadges(
+  info: StudentDeadlineInfoRead | null | undefined
+): ReactElement | null {
+  if (info === null || info === undefined) {
+    return null;
+  }
+  const hasAnyRule =
+    info.available_from !== null ||
+    info.due_date !== null ||
+    info.hard_deadline !== null ||
+    info.max_attempts !== null ||
+    info.is_resubmission_locked ||
+    !info.can_submit ||
+    info.status === "late_allowed";
+
+  if (!hasAnyRule) {
+    return null;
+  }
+
+  const availableText = formatDeadlineDateTime(info.available_from);
+  const dueText = formatDeadlineDateTime(info.due_date);
+  const hardText = formatDeadlineDateTime(info.hard_deadline);
+
+  let statusPill: ReactElement | null = null;
+  if (info.status === "locked_by_teacher") {
+    statusPill = (
+      <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+        <Lock className="h-3.5 w-3.5" />
+        Оцінку затверджено
+      </span>
+    );
+  } else if (info.status === "not_opened") {
+    statusPill = (
+      <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+        <CalendarClock className="h-3.5 w-3.5" />
+        {availableText !== null
+          ? `Відкриється ${availableText}`
+          : "Ще не відкрито"}
+      </span>
+    );
+  } else if (info.status === "closed") {
+    statusPill = (
+      <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
+        <Lock className="h-3.5 w-3.5" />
+        {hardText !== null ? `Закрито (${hardText})` : "Прийом закрито"}
+      </span>
+    );
+  } else if (info.status === "attempts_exhausted") {
+    statusPill = (
+      <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
+        <AlertCircle className="h-3.5 w-3.5" />
+        Спроби вичерпано ({info.attempts_used} / {info.max_attempts ?? 0})
+      </span>
+    );
+  } else if (info.status === "late_allowed") {
+    statusPill = (
+      <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+        <Clock className="h-3.5 w-3.5" />
+        {hardText !== null
+          ? `Прострочено (прийом до ${hardText})`
+          : "Прострочено (здача дозволена)"}
+      </span>
+    );
+  } else if (dueText !== null || hardText !== null) {
+    statusPill = (
+      <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-800">
+        <CalendarClock className="h-3.5 w-3.5" />
+        {dueText !== null
+          ? `Дедлайн: ${dueText}`
+          : `Закриття: ${hardText ?? ""}`}
+      </span>
+    );
+  }
+
+  return (
+    <>
+      {statusPill}
+      {info.max_attempts !== null && info.status !== "attempts_exhausted" && (
+        <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-medium text-slate-600">
+          Спроб: {info.attempts_used} / {info.max_attempts}
+        </span>
+      )}
+    </>
+  );
 }
 
 function ModuleRowCard({
@@ -168,6 +271,8 @@ function ModuleRowCard({
                   Практичну заблоковано
                 </span>
               )}
+
+              {renderDeadlineBadges(module.deadline_info)}
             </>
           )}
         </div>
@@ -242,13 +347,22 @@ export function CoursesPage(): ReactElement {
     };
   }, [courses]);
 
+  const availableSlugs = useMemo<CourseSlug[]>(() => {
+    return (courses ?? []).map((course) => course.slug);
+  }, [courses]);
+
+  const effectiveSelectedSlug: FilterOption =
+    selectedSlug === "all" || availableSlugs.includes(selectedSlug)
+      ? selectedSlug
+      : "all";
+
   const filteredCourses = useMemo<CourseRead[]>(() => {
     const courseList = courses ?? [];
-    if (selectedSlug === "all") {
+    if (effectiveSelectedSlug === "all") {
       return courseList;
     }
-    return courseList.filter((course) => course.slug === selectedSlug);
-  }, [courses, selectedSlug]);
+    return courseList.filter((course) => course.slug === effectiveSelectedSlug);
+  }, [courses, effectiveSelectedSlug]);
 
   if (isLoading) {
     return (
@@ -314,7 +428,7 @@ export function CoursesPage(): ReactElement {
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
               <span className="block text-slate-500">Академічна група</span>
               <span className="mt-0.5 block text-sm font-bold text-slate-900">
-                {user?.group_code ?? "КН-31"}
+                {user?.group_code ?? "Не призначено"}
               </span>
             </div>
             <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs">
@@ -400,7 +514,7 @@ export function CoursesPage(): ReactElement {
             type="button"
             onClick={() => setSelectedSlug("all")}
             className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              selectedSlug === "all"
+              effectiveSelectedSlug === "all"
                 ? "bg-slate-900 text-white"
                 : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             }`}
@@ -408,9 +522,9 @@ export function CoursesPage(): ReactElement {
             Усі дисципліни ({courses?.length ?? 0})
           </button>
 
-          {COURSE_SLUGS.map((slug) => {
+          {availableSlugs.map((slug) => {
             const meta = COURSE_VISUAL_META[slug];
-            const isSelected = selectedSlug === slug;
+            const isSelected = effectiveSelectedSlug === slug;
             return (
               <button
                 key={slug}
@@ -442,7 +556,20 @@ export function CoursesPage(): ReactElement {
       </div>
 
       {/* Перелік карток курсів */}
-      {filteredCourses.length === 0 ? (
+      {(courses?.length ?? 0) === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-xs">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+            <BookOpen className="h-6 w-6" />
+          </div>
+          <h3 className="mt-3 text-base font-bold text-slate-900">
+            Немає призначених навчальних курсів
+          </h3>
+          <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-600">
+            Для вашої групи ще не призначено курсів. Зверніться до
+            адміністратора або викладача.
+          </p>
+        </div>
+      ) : filteredCourses.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
           <BookOpen className="mx-auto h-10 w-10 text-slate-400" />
           <h3 className="mt-3 text-base font-bold text-slate-900">

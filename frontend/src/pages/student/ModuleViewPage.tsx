@@ -21,6 +21,7 @@ import {
   ArrowRight,
   Award,
   BookOpen,
+  CalendarClock,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -70,15 +71,69 @@ import type {
 } from "../../types/api";
 import type {
   ModuleDetailRead,
+  PracticalDeadlineStatus,
   PracticalFormat,
   PracticalStudentRead,
   QuizAnswerItem,
   QuizSubmitRequest,
   QuizSubmitResponse,
+  StudentDeadlineInfoRead,
 } from "../../types/course";
 
 type ModuleSectionTab = "lecture" | "quiz" | "practical";
 type BinaryPracticalFormat = Exclude<PracticalFormat, "html">;
+
+function formatDeadlineDateTime(isoString: string | null): string | null {
+  if (isoString === null) {
+    return null;
+  }
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const yyyy = parsed.getFullYear();
+  const hh = String(parsed.getHours()).padStart(2, "0");
+  const min = String(parsed.getMinutes()).padStart(2, "0");
+  return `${dd}.${mm}.${yyyy} ${hh}:${min}`;
+}
+
+const DEADLINE_STATUS_META: Record<
+  PracticalDeadlineStatus,
+  { label: string; badgeClass: string; bannerClass: string }
+> = {
+  open: {
+    label: "Прийом відкрито",
+    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    bannerClass: "border-sky-200 bg-sky-50/70 text-sky-950",
+  },
+  late_allowed: {
+    label: "Прострочено (здача дозволена)",
+    badgeClass: "border-amber-300 bg-amber-100 text-amber-900",
+    bannerClass: "border-amber-300 bg-amber-50 text-amber-950",
+  },
+  not_opened: {
+    label: "Ще не відкрито",
+    badgeClass: "border-slate-300 bg-slate-100 text-slate-700",
+    bannerClass: "border-slate-300 bg-slate-50 text-slate-900",
+  },
+  closed: {
+    label: "Прийом закрито",
+    badgeClass: "border-rose-300 bg-rose-100 text-rose-800",
+    bannerClass: "border-rose-200 bg-rose-50 text-rose-950",
+  },
+  locked_by_teacher: {
+    label: "Оцінку затверджено викладачем",
+    badgeClass: "border-slate-300 bg-slate-200 text-slate-800",
+    bannerClass: "border-slate-300 bg-slate-100/90 text-slate-900",
+  },
+  attempts_exhausted: {
+    label: "Спроби вичерпано",
+    badgeClass: "border-rose-300 bg-rose-100 text-rose-800",
+    bannerClass: "border-rose-200 bg-rose-50 text-rose-950",
+  },
+};
 
 const HtmlSandbox = lazy(
   () => import("../../components/sandbox/HtmlSandbox")
@@ -1089,8 +1144,26 @@ export function ModuleViewPage({
       total_variants: totalVars,
       variant: resolvedVariant,
       grading_criteria: summary.grading_criteria,
+      deadline_info: null,
     };
   }, [previewMode, fetchedStudentPractical, module]);
+
+  const deadlineInfo: StudentDeadlineInfoRead | null = previewMode
+    ? null
+    : (practicalDetail?.deadline_info ??
+      module?.practical?.deadline_info ??
+      null);
+  const isSubmissionBlockedByPolicy =
+    !previewMode && deadlineInfo !== null && !deadlineInfo.can_submit;
+  const shouldShowDeadlineBanner =
+    !previewMode &&
+    deadlineInfo !== null &&
+    (!deadlineInfo.can_submit ||
+      deadlineInfo.status === "late_allowed" ||
+      deadlineInfo.available_from !== null ||
+      deadlineInfo.due_date !== null ||
+      deadlineInfo.hard_deadline !== null ||
+      deadlineInfo.max_attempts !== null);
 
   const isLoadingPractical = previewMode ? false : isLoadingStudentPractical;
   const isPracticalError = previewMode ? false : isStudentPracticalError;
@@ -2555,6 +2628,76 @@ export function ModuleViewPage({
                 </div>
               </div>
 
+              {/* Інформаційна плашка групових дедлайнів, ліміту спроб і блокування */}
+              {shouldShowDeadlineBanner && deadlineInfo !== null && (
+                <div
+                  className={`rounded-2xl border p-4 text-xs shadow-2xs ${DEADLINE_STATUS_META[deadlineInfo.status].bannerClass}`}
+                  role="status"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${DEADLINE_STATUS_META[deadlineInfo.status].badgeClass}`}
+                      >
+                        {deadlineInfo.can_submit ? (
+                          <CalendarClock className="h-3.5 w-3.5" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {DEADLINE_STATUS_META[deadlineInfo.status].label}
+                        </span>
+                      </span>
+
+                      {deadlineInfo.max_attempts !== null && (
+                        <span className="inline-flex items-center rounded-full border border-slate-200 bg-white/80 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                          Спроб використано: {deadlineInfo.attempts_used} /{" "}
+                          {deadlineInfo.max_attempts}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-medium">
+                      {formatDeadlineDateTime(deadlineInfo.available_from) !==
+                        null && (
+                        <span>
+                          Відкриття:{" "}
+                          <strong className="font-mono">
+                            {formatDeadlineDateTime(
+                              deadlineInfo.available_from
+                            )}
+                          </strong>
+                        </span>
+                      )}
+                      {formatDeadlineDateTime(deadlineInfo.due_date) !==
+                        null && (
+                        <span>
+                          М&apos;який дедлайн:{" "}
+                          <strong className="font-mono">
+                            {formatDeadlineDateTime(deadlineInfo.due_date)}
+                          </strong>
+                        </span>
+                      )}
+                      {formatDeadlineDateTime(deadlineInfo.hard_deadline) !==
+                        null && (
+                        <span>
+                          Жорстке закриття:{" "}
+                          <strong className="font-mono">
+                            {formatDeadlineDateTime(deadlineInfo.hard_deadline)}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {deadlineInfo.status_message !== null && (
+                    <p className="mt-2 font-medium leading-relaxed">
+                      {deadlineInfo.status_message}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {isLoadingPractical ? (
                 <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-5 text-sm text-slate-600">
                   <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
@@ -2774,8 +2917,34 @@ export function ModuleViewPage({
                     </div>
                   )}
 
-                  {/* Гілка Б (HTML): Вбудована HTML-пісочниця (Monaco Editor + <iframe sandbox>) */}
-                  {practicalDetail.format_type === "html" ? (
+                  {/* Гілка Б (HTML) / Гілка А (Файл) або блокування за дедлайном / рішенням викладача */}
+                  {isSubmissionBlockedByPolicy && deadlineInfo !== null ? (
+                    <div
+                      className="rounded-2xl border-2 border-slate-200 bg-slate-50/90 p-6 text-center shadow-xs"
+                      role="alert"
+                    >
+                      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-700 shadow-2xs">
+                        {deadlineInfo.status === "not_opened" ? (
+                          <CalendarClock className="h-6 w-6 text-slate-600" />
+                        ) : (
+                          <Lock className="h-6 w-6 text-slate-700" />
+                        )}
+                      </div>
+                      <h3 className="mt-3 text-base font-bold text-slate-900">
+                        {DEADLINE_STATUS_META[deadlineInfo.status].label}
+                      </h3>
+                      <p className="mx-auto mt-1.5 max-w-xl text-sm leading-relaxed text-slate-600">
+                        {deadlineInfo.status_message ??
+                          "Надсилання нових спроб для цієї практичної роботи наразі недоступне."}
+                      </p>
+                      {deadlineInfo.max_attempts !== null && (
+                        <p className="mt-2 text-xs font-semibold text-slate-500">
+                          Використано спроб: {deadlineInfo.attempts_used} із{" "}
+                          {deadlineInfo.max_attempts}
+                        </p>
+                      )}
+                    </div>
+                  ) : practicalDetail.format_type === "html" ? (
                     <Suspense
                       fallback={
                         <div className="flex h-[540px] items-center justify-center rounded-2xl border border-slate-200 bg-white text-sm text-slate-600 shadow-xs">
@@ -3015,6 +3184,13 @@ export function ModuleViewPage({
                               {lastSubmissionResult.final_score.toFixed(1)} /{" "}
                               {lastSubmissionResult.max_score.toFixed(1)} б.
                             </span>
+
+                            {lastSubmissionResult.is_late && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">
+                                <Clock className="h-3.5 w-3.5" />
+                                Здано із запізненням
+                              </span>
+                            )}
 
                             {lastSubmissionResult.is_plagiarism_flagged ? (
                               <span className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-100 px-3 py-1 text-xs font-bold text-rose-800">

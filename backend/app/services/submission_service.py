@@ -4,16 +4,16 @@ import uuid
 from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import ensure_course_owner_or_admin
+from app.api.deps import ensure_course_owner_or_admin, ensure_student_course_assigned
 from app.core.config import settings
 from app.core.exceptions import (
     DomainError,
@@ -37,6 +37,7 @@ from app.models.course import CourseSlug, Module, Practical, PracticalFormat
 from app.models.progress import Submission
 from app.models.user import AcademicGroup, User, UserRole
 from app.schemas.course import (
+    PracticalDeadlineStatus,
     PracticalTeacherRead,
     PracticalVariant,
     calculate_practical_score_breakdown,
@@ -53,6 +54,10 @@ from app.schemas.submission import (
     DryRunGradingResponse,
     ManualGradeUpdateRequest,
     SubmissionRead,
+)
+from app.services.deadline_service import (
+    evaluate_student_deadline_info,
+    fetch_student_deadline_info_map,
 )
 from app.services.export_service import XLSX_MEDIA_TYPE, build_content_disposition
 from app.services.quiz_service import QuizService, resolve_student_variant
@@ -448,6 +453,8 @@ def serialize_submission(
         manual_bonus_max=round(float(manual_bonus_dec), 2),
         grading_report=grading_report,
         teacher_comment=submission.teacher_comment,
+        is_late=bool(submission.is_late),
+        is_resubmission_locked=bool(submission.is_resubmission_locked),
         submitted_at=submission.submitted_at,
         is_file_available=is_file_available,
         file_expires_at=file_expires_at,
@@ -721,6 +728,41 @@ class SubmissionService:
         """Оркеструє перевірку допуску, оцінювання роботи, антиплагіат та збереження здачі."""
         practical = await self._load_practical_or_404(practical_id)
 
+        await ensure_student_course_assigned(
+            self._db,
+            student,
+            practical.module.course_id,
+            context={"practical_id": str(practical.id)},
+        )
+
+        submission_now = datetime.now(UTC)
+        deadline_map = await fetch_student_deadline_info_map(
+            self._db,
+            student=student,
+            practical_ids=[practical.id],
+            now=submission_now,
+        )
+        deadline_info = deadline_map[practical.id]
+        if not deadline_info.can_submit:
+            status_to_code: dict[PracticalDeadlineStatus, str] = {
+                "locked_by_teacher": "RESUBMISSION_LOCKED_BY_TEACHER",
+                "not_opened": "PRACTICAL_NOT_OPENED",
+                "closed": "PRACTICAL_HARD_DEADLINE_PASSED",
+                "attempts_exhausted": "PRACTICAL_ATTEMPTS_EXHAUSTED",
+            }
+            raise DomainError(
+                deadline_info.status_message
+                or "Здачу практичної роботи наразі заблоковано.",
+                code=status_to_code.get(deadline_info.status, "SUBMISSION_BLOCKED"),
+                status_code=403,
+                context={
+                    "practical_id": str(practical.id),
+                    "deadline_status": deadline_info.status,
+                    "attempts_used": deadline_info.attempts_used,
+                    "max_attempts": deadline_info.max_attempts,
+                },
+            )
+
         await self._quiz_service.ensure_quiz_passed(
             student_id=student.id,
             module_id=practical.module_id,
@@ -836,6 +878,10 @@ class SubmissionService:
         )
         auto_score = min(raw_auto_score, practical.max_score)
         final_score = auto_score
+        is_late = bool(
+            deadline_info.due_date is not None
+            and submission_now > deadline_info.due_date
+        )
 
         submission = Submission(
             id=submission_id,
@@ -855,6 +901,9 @@ class SubmissionService:
             final_score=final_score,
             grading_report=report.model_dump(mode="json"),
             teacher_comment=None,
+            is_late=is_late,
+            is_resubmission_locked=False,
+            submitted_at=submission_now,
         )
         self._db.add(submission)
         await self._db.commit()
@@ -1174,6 +1223,19 @@ class SubmissionService:
 
         submission.final_score = final_score_decimal
         submission.teacher_comment = payload.teacher_comment
+        submission.is_resubmission_locked = payload.lock_resubmission
+
+        if not payload.lock_resubmission:
+            await self._db.execute(
+                update(Submission)
+                .where(
+                    Submission.student_id == submission.student_id,
+                    Submission.practical_id == submission.practical_id,
+                    Submission.id != submission.id,
+                    Submission.is_resubmission_locked.is_(True),
+                )
+                .values(is_resubmission_locked=False)
+            )
 
         await self._db.commit()
         refreshed = await self._load_submission_or_404(submission.id)
@@ -1336,6 +1398,8 @@ __all__ = [
     "UNMODIFIED_TEMPLATE_ERROR_MESSAGE",
     "SubmissionDownloadPayload",
     "SubmissionService",
+    "evaluate_student_deadline_info",
+    "fetch_student_deadline_info_map",
     "serialize_practical_teacher",
     "serialize_submission",
 ]

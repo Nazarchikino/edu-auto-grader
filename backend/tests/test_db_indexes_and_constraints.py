@@ -665,6 +665,6 @@ async def test_all_alembic_revisions_fit_varchar_32_and_form_single_linear_chain
 
     heads = [rev for rev in revisions_to_parent if rev not in referenced_parents]
     assert root_count == 1, f"Очікувався 1 корінь міграцій, знайдено {root_count}."
-    assert heads == ["0007_quiz_multi_and_sample"], (
-        f"Очікувався рівно 1 Alembic head '0007_quiz_multi_and_sample', знайдено {heads}."
+    assert heads == ["0008_group_courses_deadlines"], (
+        f"Очікувався рівно 1 Alembic head '0008_group_courses_deadlines', знайдено {heads}."
     )

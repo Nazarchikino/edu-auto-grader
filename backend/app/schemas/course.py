@@ -1,6 +1,6 @@
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
@@ -17,6 +17,23 @@ from app.models.course import CourseSlug, PracticalFormat
 from app.schemas.grading import GradingRule
 
 QuizQuestionType = Literal["single", "multiple"]
+PracticalDeadlineStatus = Literal[
+    "open",
+    "not_opened",
+    "late_allowed",
+    "closed",
+    "locked_by_teacher",
+    "attempts_exhausted",
+]
+
+
+def _normalize_optional_utc(value: datetime | None) -> datetime | None:
+    """Нормалізує опційну мітку дати/часу до UTC (наївні значення трактуються як UTC)."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def normalize_quiz_correct_options(
@@ -369,6 +386,100 @@ class PracticalUpdate(BaseModel):
     needs_rules_review: bool | None = None
 
 
+class StudentDeadlineInfoRead(BaseModel):
+    """Обчислений стан дедлайнів, ліміту спроб та блокування перездачі для студента."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    available_from: datetime | None = None
+    due_date: datetime | None = None
+    hard_deadline: datetime | None = None
+    max_attempts: int | None = Field(default=None, ge=1)
+    attempts_used: int = Field(default=0, ge=0)
+    is_resubmission_locked: bool = False
+    can_submit: bool = True
+    status: PracticalDeadlineStatus = "open"
+    status_message: str | None = None
+
+
+class GroupPracticalDeadlineItemRead(BaseModel):
+    """Налаштування часових вікон та ліміту спроб практичної роботи для академічної групи."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    practical_id: uuid.UUID
+    module_order_index: int = Field(..., ge=1)
+    module_title: str
+    practical_title: str
+    available_from: datetime | None = None
+    due_date: datetime | None = None
+    hard_deadline: datetime | None = None
+    max_attempts: int | None = Field(default=None, ge=1)
+
+
+class GroupPracticalDeadlineUpsertItem(BaseModel):
+    """Елемент пакетного оновлення дедлайнів практичної роботи для академічної групи."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    practical_id: uuid.UUID
+    available_from: datetime | None = None
+    due_date: datetime | None = None
+    hard_deadline: datetime | None = None
+    max_attempts: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _normalize_and_validate_chronology(self) -> "GroupPracticalDeadlineUpsertItem":
+        self.available_from = _normalize_optional_utc(self.available_from)
+        self.due_date = _normalize_optional_utc(self.due_date)
+        self.hard_deadline = _normalize_optional_utc(self.hard_deadline)
+
+        if (
+            self.available_from is not None
+            and self.due_date is not None
+            and self.available_from > self.due_date
+        ):
+            raise ValueError(
+                "Дата відкриття не може бути пізнішою за м'який дедлайн."
+            )
+        if (
+            self.due_date is not None
+            and self.hard_deadline is not None
+            and self.due_date > self.hard_deadline
+        ):
+            raise ValueError(
+                "М'який дедлайн не може бути пізнішим за жорстке закриття."
+            )
+        if (
+            self.available_from is not None
+            and self.hard_deadline is not None
+            and self.available_from > self.hard_deadline
+        ):
+            raise ValueError(
+                "Дата відкриття не може бути пізнішою за жорстке закриття."
+            )
+        return self
+
+
+class GroupPracticalDeadlinesUpdateRequest(BaseModel):
+    """Пакетний запит на оновлення дедлайнів практичних робіт курсу для академічної групи."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    deadlines: list[GroupPracticalDeadlineUpsertItem] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_unique_practicals(self) -> "GroupPracticalDeadlinesUpdateRequest":
+        seen_ids: set[uuid.UUID] = set()
+        for item in self.deadlines:
+            if item.practical_id in seen_ids:
+                raise ValueError(
+                    "Список дедлайнів містить дублікати practical_id."
+                )
+            seen_ids.add(item.practical_id)
+        return self
+
+
 class GradingCriterionPreviewRead(BaseModel):
     """Публічний опис окремого критерію автоперевірки для студента (без сирих target/expected)."""
 
@@ -406,6 +517,7 @@ class PracticalSummaryRead(BaseModel):
     total_variants: int = Field(default=1, ge=1)
     variant: PracticalVariant | None = None
     grading_criteria: list[GradingCriterionPreviewRead] = Field(default_factory=list)
+    deadline_info: StudentDeadlineInfoRead | None = None
 
     @model_validator(mode="after")
     def _populate_score_breakdown(self) -> "PracticalSummaryRead":
@@ -443,6 +555,7 @@ class PracticalStudentRead(BaseModel):
     total_variants: int = Field(default=1, ge=1)
     variant: PracticalVariant
     grading_criteria: list[GradingCriterionPreviewRead] = Field(default_factory=list)
+    deadline_info: StudentDeadlineInfoRead | None = None
 
     @model_validator(mode="after")
     def _populate_score_breakdown(self) -> "PracticalStudentRead":
@@ -551,6 +664,7 @@ class ModuleSummaryRead(BaseModel):
     practical_score: float | None = None
     practical_max_score: float | None = None
     practical_needs_rules_review: bool = False
+    deadline_info: StudentDeadlineInfoRead | None = None
 
 
 class ModuleDetailRead(BaseModel):

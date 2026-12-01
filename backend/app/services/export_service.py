@@ -401,6 +401,7 @@ def build_group_journal(
     allowed_student_ids = {student.id for student in ordered_students}
     allowed_practical_ids = {info.practical_id for info in practicals}
     best_by_pair: dict[tuple[uuid.UUID, uuid.UUID], Submission] = {}
+    locked_by_pair: dict[tuple[uuid.UUID, uuid.UUID], bool] = {}
     ordered_submissions_best = sorted(
         submissions,
         key=lambda item: (
@@ -417,6 +418,8 @@ def build_group_journal(
         ):
             continue
         key = (submission.student_id, submission.practical_id)
+        if submission.is_resubmission_locked:
+            locked_by_pair[key] = True
         if key not in best_by_pair:
             best_by_pair[key] = submission
 
@@ -426,7 +429,8 @@ def build_group_journal(
         total_score = 0.0
 
         for practical_info in practicals:
-            matched = best_by_pair.get((student.id, practical_info.practical_id))
+            pair_key = (student.id, practical_info.practical_id)
+            matched = best_by_pair.get(pair_key)
             if matched is None:
                 cells.append(
                     GroupJournalStudentCell(
@@ -436,6 +440,8 @@ def build_group_journal(
                         final_score=None,
                         is_plagiarism_flagged=False,
                         plagiarism_reason=None,
+                        is_late=False,
+                        is_resubmission_locked=False,
                         submitted_at=None,
                     )
                 )
@@ -449,8 +455,13 @@ def build_group_journal(
                         submission_id=matched.id,
                         auto_score=auto_score_float,
                         final_score=final_score_float,
-                        is_plagiarism_flagged=matched.is_plagiarism_flagged,
+                        is_plagiarism_flagged=bool(matched.is_plagiarism_flagged),
                         plagiarism_reason=matched.plagiarism_reason,
+                        is_late=bool(matched.is_late),
+                        is_resubmission_locked=bool(
+                            matched.is_resubmission_locked
+                            or locked_by_pair.get(pair_key, False)
+                        ),
                         submitted_at=matched.submitted_at,
                     )
                 )
@@ -1418,9 +1429,13 @@ class ExportService:
 
     async def list_groups(self) -> list[AcademicGroupRead]:
         """Повертає перелік усіх академічних груп коледжу, відсортованих за курсом і шифром."""
-        stmt = select(AcademicGroup).order_by(
-            AcademicGroup.course_year.asc(),
-            AcademicGroup.code.asc(),
+        stmt = (
+            select(AcademicGroup)
+            .options(selectinload(AcademicGroup.course_assignments))
+            .order_by(
+                AcademicGroup.course_year.asc(),
+                AcademicGroup.code.asc(),
+            )
         )
         result = await self._db.execute(stmt)
         groups = result.scalars().all()
@@ -1428,7 +1443,11 @@ class ExportService:
 
     async def _load_group_or_404(self, group_id: uuid.UUID) -> AcademicGroup:
         """Завантажує академічну групу за ID або генерує доменну помилку 404."""
-        stmt = select(AcademicGroup).where(AcademicGroup.id == group_id)
+        stmt = (
+            select(AcademicGroup)
+            .options(selectinload(AcademicGroup.course_assignments))
+            .where(AcademicGroup.id == group_id)
+        )
         result = await self._db.execute(stmt)
         group = result.scalar_one_or_none()
         if group is None:

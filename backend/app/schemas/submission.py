@@ -108,6 +108,13 @@ class ManualGradeUpdateRequest(BaseModel):
         max_length=2000,
         description="Коментар викладача щодо роботи або виявленого плагіату",
     )
+    lock_resubmission: bool = Field(
+        default=True,
+        description=(
+            "Заблокувати повторну здачу практичної роботи студентом "
+            "після ручного затвердження оцінки викладачем"
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate_score_input(self) -> "ManualGradeUpdateRequest":
@@ -121,6 +128,9 @@ class ManualGradeUpdateRequest(BaseModel):
                 "але не обидва поля одночасно."
             )
         return self
+
+
+SubmissionManualGradeRequest = ManualGradeUpdateRequest
 
 
 class SubmissionRead(BaseModel):
@@ -149,6 +159,8 @@ class SubmissionRead(BaseModel):
     manual_bonus_max: float = Field(default=2.0, ge=0.0)
     grading_report: GradingReport
     teacher_comment: str | None = None
+    is_late: bool = False
+    is_resubmission_locked: bool = False
     submitted_at: datetime
     is_file_available: bool = False
     file_expires_at: datetime | None = None
@@ -177,7 +189,12 @@ class GroupJournalStudentCell(BaseModel):
     final_score: float | None = None
     is_plagiarism_flagged: bool = False
     plagiarism_reason: str | None = None
+    is_late: bool = False
+    is_resubmission_locked: bool = False
     submitted_at: datetime | None = None
+
+
+GroupJournalCellRead = GroupJournalStudentCell
 
 
 class GroupJournalRow(BaseModel):

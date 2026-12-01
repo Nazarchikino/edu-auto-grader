@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Sequence
 from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
@@ -13,7 +14,7 @@ from app.core.config import settings
 from app.core.exceptions import DomainError
 from app.core.security import hash_password_async
 from app.core.upload_utils import read_upload_file_limited
-from app.models.course import Course
+from app.models.course import Course, GroupCourseAssignment
 from app.models.progress import Submission
 from app.models.user import AcademicGroup, User, UserRole
 from app.schemas.auth import (
@@ -22,6 +23,7 @@ from app.schemas.auth import (
     AcademicGroupUpdate,
     AdminResetPasswordRequest,
     AdminResetPasswordResponse,
+    GroupCourseAssignmentUpdate,
     StudentImportResponse,
     UserCreate,
     UserRead,
@@ -85,11 +87,16 @@ def _normalize_email(raw_email: str) -> str:
 async def _get_group_or_404(
     db: AsyncSession,
     group_id: uuid.UUID,
+    *,
+    with_assignments: bool = False,
 ) -> AcademicGroup:
     """Повертає академічну групу за ID або піднімає DomainError 404."""
-    result = await db.execute(
-        select(AcademicGroup).where(AcademicGroup.id == group_id)
-    )
+    stmt = select(AcademicGroup).where(AcademicGroup.id == group_id)
+    if with_assignments:
+        stmt = stmt.options(selectinload(AcademicGroup.course_assignments)).execution_options(
+            populate_existing=True
+        )
+    result = await db.execute(stmt)
     group = result.scalar_one_or_none()
     if group is None:
         raise DomainError(
@@ -99,6 +106,27 @@ async def _get_group_or_404(
             context={"group_id": str(group_id)},
         )
     return group
+
+
+async def _validate_and_dedupe_course_ids(
+    db: AsyncSession,
+    course_ids: Sequence[uuid.UUID],
+) -> list[uuid.UUID]:
+    """Дедуплікує список course_ids та перевіряє існування всіх зазначених курсів у БД."""
+    unique_ids = list(dict.fromkeys(course_ids))
+    if not unique_ids:
+        return []
+    result = await db.execute(select(Course.id).where(Course.id.in_(unique_ids)))
+    found_ids = set(result.scalars().all())
+    missing_ids = [cid for cid in unique_ids if cid not in found_ids]
+    if missing_ids:
+        raise DomainError(
+            "Один або кілька зазначених навчальних курсів не знайдено.",
+            code="COURSE_NOT_FOUND",
+            status_code=404,
+            context={"missing_course_ids": [str(cid) for cid in missing_ids]},
+        )
+    return unique_ids
 
 
 async def _get_user_with_group_or_404(
@@ -230,10 +258,14 @@ async def list_admin_groups(
     _current_admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[AcademicGroupRead]:
-    """Повертає перелік усіх академічних груп коледжу для панелі адміністратора."""
-    stmt = select(AcademicGroup).order_by(
-        AcademicGroup.course_year.asc(),
-        AcademicGroup.code.asc(),
+    """Повертає перелік усіх академічних груп коледжу разом із призначеними курсами."""
+    stmt = (
+        select(AcademicGroup)
+        .options(selectinload(AcademicGroup.course_assignments))
+        .order_by(
+            AcademicGroup.course_year.asc(),
+            AcademicGroup.code.asc(),
+        )
     )
     result = await db.execute(stmt)
     groups = result.scalars().all()
@@ -250,7 +282,7 @@ async def create_admin_group(
     _current_admin: AdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> AcademicGroupRead:
-    """Створює нову академічну групу у довіднику коледжу."""
+    """Створює нову академічну групу у довіднику коледжу (опційно з призначенням курсів)."""
     code = _normalize_non_empty(
         payload.code,
         field_label="Шифр групи",
@@ -263,15 +295,32 @@ async def create_admin_group(
     )
     await _ensure_group_code_unique(db, code)
 
+    validated_course_ids: list[uuid.UUID] = []
+    if payload.course_ids is not None:
+        validated_course_ids = await _validate_and_dedupe_course_ids(
+            db,
+            payload.course_ids,
+        )
+
     group = AcademicGroup(
         code=code,
         specialty=specialty,
         course_year=payload.course_year,
     )
     db.add(group)
+    await db.flush()
+
+    for course_id in validated_course_ids:
+        db.add(
+            GroupCourseAssignment(
+                group_id=group.id,
+                course_id=course_id,
+            )
+        )
+
     await db.commit()
-    await db.refresh(group)
-    return AcademicGroupRead.model_validate(group)
+    loaded_group = await _get_group_or_404(db, group.id, with_assignments=True)
+    return AcademicGroupRead.model_validate(loaded_group)
 
 
 @router.patch("/groups/{group_id}", response_model=AcademicGroupRead)
@@ -282,7 +331,7 @@ async def update_admin_group(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> AcademicGroupRead:
     """Оновлює шифр, спеціальність або курс академічної групи."""
-    group = await _get_group_or_404(db, group_id)
+    group = await _get_group_or_404(db, group_id, with_assignments=True)
     fields_set = payload.model_fields_set
 
     if "code" in fields_set and payload.code is not None:
@@ -309,8 +358,42 @@ async def update_admin_group(
         group.course_year = payload.course_year
 
     await db.commit()
-    await db.refresh(group)
-    return AcademicGroupRead.model_validate(group)
+    loaded_group = await _get_group_or_404(db, group.id, with_assignments=True)
+    return AcademicGroupRead.model_validate(loaded_group)
+
+
+@router.put("/groups/{group_id}/courses", response_model=AcademicGroupRead)
+async def update_admin_group_courses(
+    group_id: uuid.UUID,
+    payload: GroupCourseAssignmentUpdate,
+    _current_admin: AdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AcademicGroupRead:
+    """Синхронізує перелік навчальних курсів, призначених академічній групі."""
+    group = await _get_group_or_404(db, group_id, with_assignments=True)
+    validated_course_ids = await _validate_and_dedupe_course_ids(db, payload.course_ids)
+    target_set = set(validated_course_ids)
+
+    existing_by_course = {
+        assignment.course_id: assignment for assignment in group.course_assignments
+    }
+
+    for course_id, assignment in list(existing_by_course.items()):
+        if course_id not in target_set:
+            await db.delete(assignment)
+
+    for course_id in validated_course_ids:
+        if course_id not in existing_by_course:
+            db.add(
+                GroupCourseAssignment(
+                    group_id=group.id,
+                    course_id=course_id,
+                )
+            )
+
+    await db.commit()
+    loaded_group = await _get_group_or_404(db, group.id, with_assignments=True)
+    return AcademicGroupRead.model_validate(loaded_group)
 
 
 @router.delete(

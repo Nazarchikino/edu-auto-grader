@@ -21,6 +21,7 @@ from app.models.course import (
     MAX_COURSES_COUNT,
     Course,
     CourseSlug,
+    GroupCourseAssignment,
     Module,
     Practical,
     PracticalFormat,
@@ -633,6 +634,7 @@ async def seed_database(
         raise RuntimeError("Не вдалося створити або знайти обліковий запис викладача.")
 
     submission_file_paths_to_delete: list[str] = []
+    persisted_courses: list[Course] = []
 
     for course in bundle.courses:
         stmt = select(Course).where(Course.slug == course.slug)
@@ -650,14 +652,35 @@ async def seed_database(
         if existing_course is None:
             course.teacher = persisted_teacher
             session.add(course)
-        elif sync_courses:
-            await _sync_course_in_place(
-                session,
-                existing_course=existing_course,
-                incoming_course=course,
-                allow_destructive_module_delete=allow_destructive_module_delete,
-                submission_file_paths_to_delete=submission_file_paths_to_delete,
+            persisted_courses.append(course)
+        else:
+            if sync_courses:
+                await _sync_course_in_place(
+                    session,
+                    existing_course=existing_course,
+                    incoming_course=course,
+                    allow_destructive_module_delete=allow_destructive_module_delete,
+                    submission_file_paths_to_delete=submission_file_paths_to_delete,
+                )
+            persisted_courses.append(existing_course)
+
+    await session.flush()
+
+    existing_assignments_result = await session.execute(
+        select(GroupCourseAssignment.course_id).where(
+            GroupCourseAssignment.group_id == group.id
+        )
+    )
+    assigned_course_ids = set(existing_assignments_result.scalars().all())
+    for persisted_course in persisted_courses:
+        if persisted_course.id not in assigned_course_ids:
+            session.add(
+                GroupCourseAssignment(
+                    group_id=group.id,
+                    course_id=persisted_course.id,
+                )
             )
+            assigned_course_ids.add(persisted_course.id)
 
     await session.commit()
 
