@@ -62,6 +62,7 @@ from app.schemas.course import (
     normalize_quiz_correct_options,
 )
 from app.schemas.grading import GradingRule
+from app.services.audit_service import record_audit_event
 from app.services.deadline_service import (
     _ensure_utc,
     fetch_student_deadline_info_map,
@@ -1280,6 +1281,10 @@ async def delete_module(
             submission_file_paths.append(module.practical.template_file_path)
 
     course_id = module.course_id
+    course_title = module.course.title
+    module_title = module.title
+    module_order_index = module.order_index
+    had_practical = module.practical is not None
     if "modules" in module.course.__dict__ and module in module.course.modules:
         module.course.modules.remove(module)
     await db.delete(module)
@@ -1298,6 +1303,25 @@ async def delete_module(
         if remaining_module.order_index != new_order_index:
             remaining_module.order_index = new_order_index
             await db.flush()
+
+    await record_audit_event(
+        db,
+        actor=current_user,
+        action="module.delete",
+        entity_type="module",
+        entity_id=module_id,
+        summary=(
+            f"Видалено модуль №{module_order_index} «{module_title}» "
+            f"із курсу «{course_title}»"
+        ),
+        details={
+            "course_id": str(course_id),
+            "course_title": course_title,
+            "module_title": module_title,
+            "order_index": module_order_index,
+            "had_practical": had_practical,
+        },
+    )
 
     await db.commit()
 
@@ -1748,9 +1772,30 @@ async def delete_practical(
     ):
         submission_file_paths.append(practical.template_file_path)
 
+    practical_title = practical.title
+    module_title = practical.module.title
+    course_title = practical.module.course.title
+    practical_format_value = practical.format_type.value
     if "practical" in practical.module.__dict__:
         practical.module.practical = None
     await db.delete(practical)
+    await record_audit_event(
+        db,
+        actor=current_user,
+        action="practical.delete",
+        entity_type="practical",
+        entity_id=practical_id,
+        summary=(
+            f"Видалено практичну роботу «{practical_title}» "
+            f"(модуль «{module_title}», курс «{course_title}»)"
+        ),
+        details={
+            "practical_title": practical_title,
+            "module_title": module_title,
+            "course_title": course_title,
+            "format_type": practical_format_value,
+        },
+    )
     await db.commit()
 
     if submission_file_paths:

@@ -50,6 +50,7 @@ class AcademicGroup(Base):
             f"course_year >= {MIN_COURSE_YEAR} AND course_year <= {MAX_COURSE_YEAR}",
             name="ck_academic_groups_course_year_range",
         ),
+        Index("ix_groups_is_archived", "is_archived"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -70,6 +71,16 @@ class AcademicGroup(Base):
     course_year: Mapped[int] = mapped_column(
         SmallInteger,
         nullable=False,
+    )
+    is_archived: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     users: Mapped[list["User"]] = relationship(

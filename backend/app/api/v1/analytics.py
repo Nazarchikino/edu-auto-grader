@@ -46,10 +46,11 @@ def _parse_export_format(raw_format: ExportFormat | str) -> ExportFormat:
 async def list_academic_groups(
     _current_user: TeacherOrAdminUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    include_archived: Annotated[bool, Query()] = True,
 ) -> list[AcademicGroupRead]:
     """Повертає перелік академічних груп коледжу для перегляду журналу та експорту."""
     service = ExportService(db)
-    return await service.list_groups()
+    return await service.list_groups(include_archived=include_archived)
 
 
 @router.get("/groups/{group_id}/journal", response_model=GroupJournalRead)

@@ -1427,16 +1427,19 @@ class ExportService:
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
 
-    async def list_groups(self) -> list[AcademicGroupRead]:
-        """Повертає перелік усіх академічних груп коледжу, відсортованих за курсом і шифром."""
+    async def list_groups(self, *, include_archived: bool = True) -> list[AcademicGroupRead]:
+        """Повертає перелік груп коледжу, впорядкованих за архівністю, курсом і шифром."""
         stmt = (
             select(AcademicGroup)
             .options(selectinload(AcademicGroup.course_assignments))
             .order_by(
+                AcademicGroup.is_archived.asc(),
                 AcademicGroup.course_year.asc(),
                 AcademicGroup.code.asc(),
             )
         )
+        if not include_archived:
+            stmt = stmt.where(AcademicGroup.is_archived.is_(False))
         result = await self._db.execute(stmt)
         groups = result.scalars().all()
         return [AcademicGroupRead.model_validate(group) for group in groups]

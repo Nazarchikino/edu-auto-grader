@@ -1,3 +1,4 @@
+from app.models.audit import AuditLog
 from app.models.course import (
     Course,
     CourseSlug,
@@ -13,6 +14,7 @@ from app.models.user import AcademicGroup, User, UserRole
 
 __all__ = [
     "AcademicGroup",
+    "AuditLog",
     "Course",
     "CourseSlug",
     "GroupCourseAssignment",

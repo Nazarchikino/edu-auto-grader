@@ -34,14 +34,16 @@ edu-auto-grader/
 │   │   │   ├── security.py          # Хешування паролів (sha256$+bcrypt), генерація/валідація JWT із token_version
 │   │   │   └── exceptions.py        # Доменні винятки системи
 │   │   ├── models/                  # SQLAlchemy 2.0 ORM моделі
-│   │   │   ├── user.py              # User, AcademicGroup
-│   │   │   ├── course.py            # Course, Module, QuizQuestion, Practical
-│   │   │   └── progress.py          # QuizAttempt, Submission
+│   │   │   ├── user.py              # User, AcademicGroup (з архівацією is_archived/archived_at)
+│   │   │   ├── course.py            # Course, Module, QuizQuestion, Practical, GroupCourseAssignment, GroupPracticalDeadline
+│   │   │   ├── progress.py          # QuizAttempt, Submission (з reviewed_at)
+│   │   │   └── audit.py             # AuditLog (журнал аудиту критичних дій)
 │   │   ├── schemas/                 # Pydantic v2 контракти (Request / Response / JSONB)
 │   │   │   ├── auth.py
+│   │   │   ├── audit.py             # AuditLogRead, AuditLogListResponse, AcademicYear* схеми
 │   │   │   ├── course.py
 │   │   │   ├── grading.py           # GradingRule, CriterionResult, GradingReport
-│   │   │   └── submission.py
+│   │   │   └── submission.py        # SubmissionRead, ReviewQueue* схеми, GroupJournalRead
 │   │   ├── graders/                 # Ядро автоперевірки (Strategy Pattern)
 │   │   │   ├── base.py              # BaseGrader (ABC)
 │   │   │   ├── metadata.py          # Екстрактор docProps/core.xml та SHA-256 антиплагіат
@@ -51,8 +53,10 @@ edu-auto-grader/
 │   │   │   ├── html_grader.py       # Валідатор HTML (BeautifulSoup4)
 │   │   │   └── factory.py           # GraderFactory.get_grader(format_type)
 │   │   ├── services/                # Бізнес-логіка
+│   │   │   ├── audit_service.py     # Запис і вибірка подій журналу аудиту audit_logs
+│   │   │   ├── academic_year_service.py # Попередній огляд, ZIP-архів відомостей та rollover навчального року
 │   │   │   ├── quiz_service.py      # Перевірка тесту-допуску
-│   │   │   ├── submission_service.py# Оркестрація перевірки, завантаження робіт і збереження результату
+│   │   │   ├── submission_service.py# Оркестрація перевірки, черга здач викладача, завантаження робіт і оцінювання
 │   │   │   ├── retention_service.py # Автоочищення файлів/raw_code через 90 днів (lifespan + CLI) та при видаленні студента
 │   │   │   ├── export_service.py    # Генерація .xlsx та .pdf відомостей
 │   │   │   └── student_import_service.py # Масовий імпорт студентів (.docx/.txt)
@@ -100,9 +104,12 @@ edu-auto-grader/
             ├── teacher/
             │   ├── CourseEditorPage.tsx
             │   ├── RuleBuilderPage.tsx
-            │   └── GroupJournalPage.tsx
+            │   ├── GroupJournalPage.tsx
+            │   └── ReviewQueuePage.tsx
             └── admin/
-                └── AdminUsersPage.tsx
+                ├── AdminUsersPage.tsx
+                ├── AdminAuditLogsPage.tsx
+                └── AdminAcademicYearPage.tsx
 ```
 
 ## 2. Схема бази даних (PostgreSQL 16)
@@ -113,6 +120,8 @@ edu-auto-grader/
    * `code`: `VARCHAR(32)` (UNIQUE, NOT NULL, напр. `"КН-31"`)
    * `specialty`: `VARCHAR(128)` (NOT NULL)
    * `course_year`: `SMALLINT` (NOT NULL, `CHECK (course_year BETWEEN 1 AND 4)` — 4 курси навчання коледжу)
+   * `is_archived`: `BOOLEAN` (NOT NULL, DEFAULT `false`, INDEX `ix_groups_is_archived` — архівовані випускні групи)
+   * `archived_at`: `TIMESTAMPTZ` (NULLABLE — час перенесення групи до архіву)
 
 2. **`users`**
    * `id`: `UUID` (PK)
@@ -190,6 +199,7 @@ edu-auto-grader/
    * `teacher_comment`: `TEXT` (NULLABLE)
    * `is_late`: `BOOLEAN` (NOT NULL, DEFAULT `false` — фіксується при здачі після м'якого дедлайну `due_date`)
    * `is_resubmission_locked`: `BOOLEAN` (NOT NULL, DEFAULT `false` — блокування повторних здач після затвердження оцінки викладачем)
+   * `reviewed_at`: `TIMESTAMPTZ` (NULLABLE — мітка часу ручної перевірки/затвердження роботи викладачем)
    * `submitted_at`: `TIMESTAMPTZ` (DEFAULT `now()`)
 
 9. **`group_course_assignments`**
@@ -208,6 +218,18 @@ edu-auto-grader/
     * `hard_deadline`: `TIMESTAMPTZ` (NULLABLE — жорстке закриття прийому)
     * `max_attempts`: `INTEGER` (NULLABLE, `CHECK (max_attempts IS NULL OR max_attempts >= 1)` — опційний ліміт спроб здачі)
     * `UNIQUE (group_id, practical_id)` (`uq_group_practical_deadline`)
+
+11. **`audit_logs`**
+    * `id`: `UUID` (PK)
+    * `actor_id`: `UUID` (FK -> `users.id`, NULLABLE, `ON DELETE SET NULL`, INDEX)
+    * `actor_email`: `VARCHAR(255)` (NOT NULL — знімок email на момент дії)
+    * `actor_role`: `VARCHAR(32)` (NOT NULL — знімок ролі на момент дії)
+    * `action`: `VARCHAR(64)` (NOT NULL, INDEX — код критичної дії)
+    * `entity_type`: `VARCHAR(64)` (NOT NULL, INDEX)
+    * `entity_id`: `VARCHAR(64)` (NULLABLE)
+    * `summary`: `VARCHAR(500)` (NOT NULL — україномовний опис події)
+    * `details`: `JSONB` (NOT NULL, DEFAULT `'{}'::jsonb` — структуровані деталі зміни)
+    * `created_at`: `TIMESTAMPTZ` (NOT NULL, DEFAULT `now()`, INDEX)
 
 ## 3. Контракти даних та модулів
 
@@ -300,24 +322,29 @@ class BaseGrader(ABC):
 | `POST` | `/practicals/{practical_id}/dry-run` | Teacher (owner) / Admin | Тестова (dry-run) перевірка файлу або HTML-коду за збереженими чи чернетковими правилами (`rules_json`/`rules_override`) без запису в БД і збереження файлів на диск |
 | `PUT` | `/practicals/{practical_id}/rules` | Teacher (owner) / Admin | Валідація та оновлення JSONB правил автоперевірки (опційно `sync_max_score`) |
 | `GET` | `/submissions/me` | All Auth | Історія здач практичних робіт поточного користувача (електронна заліковка) |
+| `GET` | `/submissions/review-queue` | Teacher (own courses) / Admin | Робоча черга швидкої перевірки здач викладача (фільтри `unreviewed`/`plagiarism`/`needs_manual_review`/`late`/`all`, живі лічильники, дедуплікація найкращої спроби) |
 | `GET` | `/submissions` | All Auth | Перелік здач із фільтрацією за `practical_id`, `student_id`, `group_id`, `plagiarism_only` |
 | `GET` | `/submissions/{submission_id}` | All Auth | Детальний звіт автоперевірки та статус антиплагіату здачі |
 | `GET` | `/submissions/{submission_id}/download` | Teacher (owner) / Admin | Завантаження вихідного файлу (`.docx`/`.xlsx`/`.accdb`) або `.html` (з `raw_code`) здачі студента |
-| `PATCH` | `/submissions/{submission_id}/grade` | Teacher (owner) / Admin | Ручне коригування оцінки та додавання коментаря викладача |
-| `GET` | `/analytics/groups` | Teacher / Admin | Перелік академічних груп коледжу для електронного журналу й експорту |
+| `PATCH` | `/submissions/{submission_id}/grade` | Teacher (owner) / Admin | Ручне коригування оцінки, фіксація `reviewed_at`, запис в `audit_logs` та додавання коментаря викладача |
+| `GET` | `/analytics/groups` | Teacher / Admin | Перелік академічних груп коледжу для електронного журналу й експорту (опційно `include_archived`) |
 | `GET` | `/analytics/groups/{group_id}/journal` | Teacher / Admin | Зведена відомість успішності академічної групи (JSON) та статистика помилок по критеріях |
 | `GET` | `/analytics/groups/{group_id}/export` | Teacher / Admin | Генерація відомості успішності у форматі `.xlsx` або `.pdf` |
-| `GET` | `/admin/groups` | Admin | Перелік усіх академічних груп разом із `assigned_course_ids` |
+| `GET` | `/admin/groups` | Admin | Перелік академічних груп разом із `assigned_course_ids`, `is_archived`, `archived_at` (опційно `include_archived`) |
 | `POST` | `/admin/groups` | Admin | Створення нової академічної групи (`course_year` у межах `1..4`, опційно з `course_ids`) |
 | `PATCH` | `/admin/groups/{group_id}` | Admin | Редагування шифру, спеціальності або курсу академічної групи |
-| `PUT` | `/admin/groups/{group_id}/courses` | Admin | Синхронізація списку навчальних курсів, призначених академічній групі (`GroupCourseAssignment`) |
-| `DELETE` | `/admin/groups/{group_id}` | Admin | Видалення академічної групи з відв'язкою студентів |
+| `PUT` | `/admin/groups/{group_id}/courses` | Admin | Синхронізація списку навчальних курсів, призначених академічній групі (`GroupCourseAssignment`, аудит) |
+| `DELETE` | `/admin/groups/{group_id}` | Admin | Видалення академічної групи з відв'язкою студентів (аудит) |
 | `GET` | `/admin/users` | Admin | Перелік облікових записів користувачів із фільтрацією (`role`, `group_id`, `search`) |
 | `POST` | `/admin/users` | Admin | Створення користувача (`student`, `teacher`, `admin`) |
 | `POST` | `/admin/users/import` | Admin | Масовий імпорт студентів із `.docx` або `.txt` з українським алфавітним сортуванням та звітом (`must_change_password=True`) |
-| `PATCH` | `/admin/users/{user_id}` | Admin | Оновлення профілю, ролі, групи, номера у списку або пароля користувача |
-| `POST` | `/admin/users/{user_id}/reset-password` | Admin | Скидання пароля користувача з інкрементом `token_version` (відкликання сесій) та встановленням `must_change_password=True` |
-| `DELETE` | `/admin/users/{user_id}` | Admin | Видалення користувача та безпечне очищення фізичних файлів його здач із `UPLOADS_DIR` |
+| `PATCH` | `/admin/users/{user_id}` | Admin | Оновлення профілю, ролі, групи, номера у списку або пароля користувача (аудит змін ролі/групи) |
+| `POST` | `/admin/users/{user_id}/reset-password` | Admin | Скидання пароля користувача з інкрементом `token_version` (відкликання сесій), `must_change_password=True` та аудитом |
+| `DELETE` | `/admin/users/{user_id}` | Admin | Видалення користувача, запис в `audit_logs` та безпечне очищення фізичних файлів його здач із `UPLOADS_DIR` |
+| `GET` | `/admin/audit-logs` | Admin | Перегляд журналу аудиту критичних дій із фільтрами (`action`, `entity_type`, `search`, `date_from`, `date_to`, `limit`, `offset`) |
+| `GET` | `/admin/academic-year/preview` | Admin | Попередній огляд переходу навчального року: випускні групи 4-го курсу (до архівації) та групи 1–3 курсів (до підвищення) |
+| `POST` | `/admin/academic-year/export-archive` | Admin | Пакетний експорт відомостей випускних груп (`.xlsx` + `.pdf`) у єдиний ZIP-архів |
+| `POST` | `/admin/academic-year/rollover` | Admin | Підтверджений фразою перехід навчального року: архівація 4-го курсу, опційне очищення файлів випускників, переведення 1–3 курсів (`+1`) та запис в `audit_logs` |
 | `GET` | `/media/courses/{path}` | Public | Статична роздача медіафайлів курсів із `COURSE_MEDIA_DIR` через `StaticFiles` із заголовками `X-Content-Type-Options: nosniff` і `CSP` |
 
 ### 3.4. Контракт масового імпорту студентів (`POST /api/v1/admin/users/import`)

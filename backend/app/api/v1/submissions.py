@@ -7,7 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db, require_role
 from app.models.user import User, UserRole
-from app.schemas.submission import ManualGradeUpdateRequest, SubmissionRead
+from app.schemas.submission import (
+    ManualGradeUpdateRequest,
+    ReviewQueueFilterMode,
+    ReviewQueueResponse,
+    SubmissionRead,
+)
 from app.services.export_service import XLSX_MEDIA_TYPE
 from app.services.submission_service import (
     ACCDB_MEDIA_TYPE,
@@ -37,6 +42,30 @@ async def list_my_submissions(
         requester=current_user,
         practical_id=practical_id,
         student_id=current_user.id,
+    )
+
+
+@router.get("/submissions/review-queue", response_model=ReviewQueueResponse)
+async def get_submissions_review_queue(
+    current_user: TeacherOrAdminUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    filter_mode: Annotated[ReviewQueueFilterMode, Query()] = "unreviewed",
+    course_id: Annotated[uuid.UUID | None, Query()] = None,
+    group_id: Annotated[uuid.UUID | None, Query()] = None,
+    include_archived: Annotated[bool, Query()] = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ReviewQueueResponse:
+    """Повертає робочу чергу швидкої перевірки здач викладача з лічильниками фільтрів."""
+    service = SubmissionService(db)
+    return await service.get_review_queue(
+        requester=current_user,
+        filter_mode=filter_mode,
+        course_id=course_id,
+        group_id=group_id,
+        include_archived=include_archived,
+        limit=limit,
+        offset=offset,
     )
 
 

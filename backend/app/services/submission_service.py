@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
@@ -33,7 +33,7 @@ from app.graders.metadata import (
     extract_document_metadata,
     validate_zip_archive_safety,
 )
-from app.models.course import CourseSlug, Module, Practical, PracticalFormat
+from app.models.course import Course, CourseSlug, Module, Practical, PracticalFormat
 from app.models.progress import Submission
 from app.models.user import AcademicGroup, User, UserRole
 from app.schemas.course import (
@@ -53,8 +53,13 @@ from app.schemas.submission import (
     MAX_HTML_CODE_LENGTH,
     DryRunGradingResponse,
     ManualGradeUpdateRequest,
+    ReviewQueueCountsRead,
+    ReviewQueueFilterMode,
+    ReviewQueueItemRead,
+    ReviewQueueResponse,
     SubmissionRead,
 )
+from app.services.audit_service import record_audit_event
 from app.services.deadline_service import (
     evaluate_student_deadline_info,
     fetch_student_deadline_info_map,
@@ -455,6 +460,7 @@ def serialize_submission(
         teacher_comment=submission.teacher_comment,
         is_late=bool(submission.is_late),
         is_resubmission_locked=bool(submission.is_resubmission_locked),
+        reviewed_at=submission.reviewed_at,
         submitted_at=submission.submitted_at,
         is_file_available=is_file_available,
         file_expires_at=file_expires_at,
@@ -1153,6 +1159,25 @@ class SubmissionService:
             else False
         )
 
+        await record_audit_event(
+            self._db,
+            actor=requester,
+            action="practical.rules_update",
+            entity_type="practical",
+            entity_id=practical.id,
+            summary=(
+                f"Оновлено правила автоперевірки для «{practical.title}» "
+                f"({len(payload.grading_rules)} крит., макс. {float(practical.max_score):.2f} б.)"
+            ),
+            details={
+                "practical_title": practical.title,
+                "rules_count": len(payload.grading_rules),
+                "max_score": round(float(practical.max_score), 2),
+                "sync_max_score": payload.sync_max_score,
+                "needs_rules_review": practical.needs_rules_review,
+            },
+        )
+
         await self._db.commit()
         await self._db.refresh(practical)
         return serialize_practical_teacher(practical)
@@ -1173,6 +1198,7 @@ class SubmissionService:
             context={"submission_id": str(submission_id)},
         )
         max_score = submission.practical.max_score
+        old_final_score = round(float(submission.final_score), 2)
 
         if payload.teacher_score_adjustment is not None:
             adjustment_decimal = Decimal(str(payload.teacher_score_adjustment)).quantize(
@@ -1224,6 +1250,7 @@ class SubmissionService:
         submission.final_score = final_score_decimal
         submission.teacher_comment = payload.teacher_comment
         submission.is_resubmission_locked = payload.lock_resubmission
+        submission.reviewed_at = datetime.now(UTC)
 
         if not payload.lock_resubmission:
             await self._db.execute(
@@ -1236,6 +1263,37 @@ class SubmissionService:
                 )
                 .values(is_resubmission_locked=False)
             )
+
+        new_final_score = round(float(final_score_decimal), 2)
+        computed_adjustment = round(
+            float(final_score_decimal - submission.auto_score),
+            2,
+        )
+        student_name = (
+            submission.student.full_name
+            if submission.student is not None
+            else str(submission.student_id)
+        )
+        practical_title = submission.practical.title
+        await record_audit_event(
+            self._db,
+            actor=requester,
+            action="submission.manual_grade",
+            entity_type="submission",
+            entity_id=submission.id,
+            summary=(
+                f"Оцінено роботу «{practical_title}» студента {student_name}: "
+                f"{old_final_score:.2f} → {new_final_score:.2f} б."
+            ),
+            details={
+                "student_name": student_name,
+                "practical_title": practical_title,
+                "old_final_score": old_final_score,
+                "new_final_score": new_final_score,
+                "adjustment": computed_adjustment,
+                "lock_resubmission": payload.lock_resubmission,
+            },
+        )
 
         await self._db.commit()
         refreshed = await self._load_submission_or_404(submission.id)
@@ -1389,6 +1447,251 @@ class SubmissionService:
             )
             for item in submissions
         ]
+
+    async def get_review_queue(
+        self,
+        *,
+        requester: User,
+        filter_mode: ReviewQueueFilterMode = "unreviewed",
+        course_id: uuid.UUID | None = None,
+        group_id: uuid.UUID | None = None,
+        include_archived: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> ReviewQueueResponse:
+        """Формує робочу чергу перевірки здач викладача (із BOLA-ізоляцією та лічильниками)."""
+
+        def _utc_ts(value: datetime) -> datetime:
+            return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+        stmt = (
+            select(Submission)
+            .join(Practical, Submission.practical_id == Practical.id)
+            .join(Module, Practical.module_id == Module.id)
+            .join(Course, Module.course_id == Course.id)
+            .join(User, Submission.student_id == User.id)
+            .outerjoin(AcademicGroup, User.group_id == AcademicGroup.id)
+            .options(
+                selectinload(Submission.practical)
+                .selectinload(Practical.module)
+                .selectinload(Module.course),
+                selectinload(Submission.student).selectinload(User.group),
+            )
+        )
+
+        # BOLA-захист: викладач бачить виключно здачі власних курсів.
+        if requester.role == UserRole.TEACHER:
+            stmt = stmt.where(Course.teacher_id == requester.id)
+
+        if course_id is not None:
+            stmt = stmt.where(Course.id == course_id)
+
+        if group_id is not None:
+            stmt = stmt.where(User.group_id == group_id)
+
+        if not include_archived:
+            stmt = stmt.where(
+                or_(
+                    User.group_id.is_(None),
+                    AcademicGroup.is_archived.is_(False),
+                )
+            )
+
+        result = await self._db.execute(stmt)
+        raw_submissions = list(result.scalars().all())
+
+        # Дедуплікація найкращої здачі для кожної пари (student_id, practical_id) за правилом T6.6.
+        ordered_for_best = sorted(
+            raw_submissions,
+            key=lambda item: (
+                Decimal(str(item.final_score)),
+                _utc_ts(item.submitted_at),
+                str(item.id),
+            ),
+            reverse=True,
+        )
+        best_by_pair: dict[tuple[uuid.UUID, uuid.UUID], Submission] = {}
+        for item in ordered_for_best:
+            pair_key = (item.student_id, item.practical_id)
+            if pair_key not in best_by_pair:
+                best_by_pair[pair_key] = item
+
+        active_submissions = sorted(
+            best_by_pair.values(),
+            key=lambda item: (_utc_ts(item.submitted_at), str(item.id)),
+            reverse=True,
+        )
+
+        @dataclass(frozen=True, slots=True)
+        class _QueueCandidate:
+            submission: Submission
+            grading_report: GradingReport
+            auto_max_score: float
+            manual_bonus_max: float
+            max_score: float
+            is_unreviewed: bool
+            is_plagiarism: bool
+            is_needs_manual_review: bool
+            is_late: bool
+
+        candidates: list[_QueueCandidate] = []
+        unreviewed_count = 0
+        plagiarism_count = 0
+        needs_manual_review_count = 0
+        late_count = 0
+
+        for sub in active_submissions:
+            practical = sub.practical
+            max_score = round(float(practical.max_score), 2)
+            grading_report = GradingReport.model_validate(sub.grading_report)
+            if grading_report.results:
+                rule_points_source: list[Decimal | float] = [
+                    criterion.max_points for criterion in grading_report.results
+                ]
+            elif practical.grading_rules:
+                rule_points_source = [
+                    GradingRule.model_validate(rule_item).points
+                    for rule_item in practical.grading_rules
+                ]
+            else:
+                rule_points_source = [grading_report.max_points]
+
+            auto_max_dec, manual_bonus_dec = calculate_practical_score_breakdown(
+                max_score,
+                rule_points_source,
+            )
+            auto_max_score = round(float(auto_max_dec), 2)
+            manual_bonus_max = round(float(manual_bonus_dec), 2)
+
+            is_unreviewed = sub.reviewed_at is None
+            is_plagiarism = bool(sub.is_plagiarism_flagged)
+            is_needs_manual_review = bool(practical.needs_rules_review) or (
+                max_score > auto_max_score and sub.reviewed_at is None
+            )
+            is_late = bool(sub.is_late)
+
+            if is_unreviewed:
+                unreviewed_count += 1
+            if is_plagiarism:
+                plagiarism_count += 1
+            if is_needs_manual_review:
+                needs_manual_review_count += 1
+            if is_late:
+                late_count += 1
+
+            candidates.append(
+                _QueueCandidate(
+                    submission=sub,
+                    grading_report=grading_report,
+                    auto_max_score=auto_max_score,
+                    manual_bonus_max=manual_bonus_max,
+                    max_score=max_score,
+                    is_unreviewed=is_unreviewed,
+                    is_plagiarism=is_plagiarism,
+                    is_needs_manual_review=is_needs_manual_review,
+                    is_late=is_late,
+                )
+            )
+
+        counts = ReviewQueueCountsRead(
+            unreviewed=unreviewed_count,
+            plagiarism=plagiarism_count,
+            needs_manual_review=needs_manual_review_count,
+            late=late_count,
+            all=len(candidates),
+        )
+
+        if filter_mode == "unreviewed":
+            filtered_candidates = [item for item in candidates if item.is_unreviewed]
+        elif filter_mode == "plagiarism":
+            filtered_candidates = [item for item in candidates if item.is_plagiarism]
+        elif filter_mode == "needs_manual_review":
+            filtered_candidates = [
+                item for item in candidates if item.is_needs_manual_review
+            ]
+        elif filter_mode == "late":
+            filtered_candidates = [item for item in candidates if item.is_late]
+        else:
+            filtered_candidates = candidates
+
+        total = len(filtered_candidates)
+        page_candidates = filtered_candidates[offset : offset + limit]
+        existing_file_paths = await self._check_submission_files_batch(
+            [item.submission for item in page_candidates]
+        )
+
+        retention_days = settings.SUBMISSION_FILE_RETENTION_DAYS
+        items: list[ReviewQueueItemRead] = []
+        for entry in page_candidates:
+            sub = entry.submission
+            practical = sub.practical
+            module = practical.module
+            course = module.course
+            student = sub.student
+            group: AcademicGroup | None = student.group if student is not None else None
+
+            is_file_available = _is_submission_file_available(
+                sub,
+                format_type=practical.format_type,
+                uploads_dir=self._uploads_dir,
+                existing_file_paths=existing_file_paths,
+            )
+            file_expires_at: datetime | None = (
+                sub.submitted_at + timedelta(days=retention_days)
+                if is_file_available
+                else None
+            )
+
+            raw_adjustment = round(float(sub.final_score - sub.auto_score), 2)
+            teacher_score_adjustment: float | None = (
+                raw_adjustment
+                if (sub.reviewed_at is not None or raw_adjustment != 0.0)
+                else None
+            )
+
+            items.append(
+                ReviewQueueItemRead(
+                    submission_id=sub.id,
+                    student_id=sub.student_id,
+                    student_name=(
+                        student.full_name
+                        if student is not None
+                        else str(sub.student_id)
+                    ),
+                    group_id=student.group_id if student is not None else None,
+                    group_name=group.code if group is not None else None,
+                    course_id=course.id,
+                    course_title=course.title,
+                    module_order_index=module.order_index,
+                    practical_id=practical.id,
+                    practical_title=practical.title,
+                    format_type=practical.format_type,
+                    auto_score=round(float(sub.auto_score), 2),
+                    auto_max_score=entry.auto_max_score,
+                    final_score=round(float(sub.final_score), 2),
+                    max_score=entry.max_score,
+                    manual_bonus_max=entry.manual_bonus_max,
+                    teacher_score_adjustment=teacher_score_adjustment,
+                    teacher_comment=sub.teacher_comment,
+                    is_plagiarism_flagged=bool(sub.is_plagiarism_flagged),
+                    plagiarism_reason=sub.plagiarism_reason,
+                    is_late=bool(sub.is_late),
+                    is_resubmission_locked=bool(sub.is_resubmission_locked),
+                    needs_rules_review=bool(practical.needs_rules_review),
+                    reviewed_at=sub.reviewed_at,
+                    submitted_at=sub.submitted_at,
+                    is_file_available=is_file_available,
+                    file_expires_at=file_expires_at,
+                    grading_report=entry.grading_report,
+                    raw_code=sub.raw_code,
+                )
+            )
+
+        return ReviewQueueResponse(
+            counts=counts,
+            items=items,
+            total=total,
+        )
 
 
 __all__ = [

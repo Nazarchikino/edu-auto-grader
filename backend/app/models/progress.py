@@ -170,6 +170,10 @@ class Submission(Base):
         server_default=text("false"),
         nullable=False,
     )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     submitted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

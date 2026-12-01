@@ -38,6 +38,9 @@ function resolvePageTitle(pathname: string): string {
   ) {
     return "Попередній перегляд модуля очима студента";
   }
+  if (pathname.startsWith("/teacher/review-queue")) {
+    return "Черга швидкої перевірки здач";
+  }
   if (pathname.startsWith("/teacher/courses")) {
     return "Конструктор навчальних курсів і лекцій";
   }
@@ -49,6 +52,12 @@ function resolvePageTitle(pathname: string): string {
   }
   if (pathname.startsWith("/admin/users")) {
     return "Адміністрування користувачів та академічних груп";
+  }
+  if (pathname.startsWith("/admin/audit-logs")) {
+    return "Журнал аудиту критичних дій";
+  }
+  if (pathname.startsWith("/admin/academic-year")) {
+    return "Майстер завершення навчального року";
   }
   return "Вебсистема електронних посібників та автоперевірки";
 }

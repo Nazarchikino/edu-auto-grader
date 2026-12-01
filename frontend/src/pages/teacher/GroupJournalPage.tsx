@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   AlertTriangle,
+  Archive,
   Award,
   BarChart3,
   CalendarClock,
@@ -327,6 +328,7 @@ export function GroupJournalPage(): ReactElement {
   const queryClient = useQueryClient();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [showArchivedGroups, setShowArchivedGroups] = useState<boolean>(false);
   const [selectedCourseId, setSelectedCourseId] = useState<string>("all");
   const [studentSearch, setStudentSearch] = useState<string>("");
   const [onlyPlagiarismRows, setOnlyPlagiarismRows] = useState<boolean>(false);
@@ -384,18 +386,34 @@ export function GroupJournalPage(): ReactElement {
     }
   );
 
-  // Автоматичний вибір першої групи
-  useEffect(() => {
+  const visibleGroups = useMemo<AcademicGroupRead[]>(() => {
     const list = groups ?? [];
-    if (list.length === 0) {
+    return showArchivedGroups
+      ? list
+      : list.filter((item) => !item.is_archived);
+  }, [groups, showArchivedGroups]);
+
+  const archivedGroupsCount = useMemo<number>(
+    () => (groups ?? []).filter((item) => item.is_archived).length,
+    [groups]
+  );
+
+  const selectedGroup = useMemo<AcademicGroupRead | null>(
+    () => (groups ?? []).find((item) => item.id === selectedGroupId) ?? null,
+    [groups, selectedGroupId]
+  );
+
+  // Автоматичний вибір першої доступної групи
+  useEffect(() => {
+    if (visibleGroups.length === 0) {
       setSelectedGroupId(null);
       return;
     }
-    const exists = list.some((item) => item.id === selectedGroupId);
+    const exists = visibleGroups.some((item) => item.id === selectedGroupId);
     if (!exists) {
-      setSelectedGroupId(list[0]?.id ?? null);
+      setSelectedGroupId(visibleGroups[0]?.id ?? null);
     }
-  }, [groups, selectedGroupId]);
+  }, [visibleGroups, selectedGroupId]);
 
   const {
     data: journal,
@@ -993,7 +1011,6 @@ export function GroupJournalPage(): ReactElement {
     );
   }
 
-  const groupList = groups ?? [];
   const courseList = courses ?? [];
 
   return (
@@ -1105,9 +1122,17 @@ export function GroupJournalPage(): ReactElement {
               <span>Академічна група</span>
               <Users className="h-4 w-4 text-blue-600" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
-              {journal?.group_code ?? "—"}
-            </p>
+            <div className="mt-2 flex items-center gap-2">
+              <p className="text-2xl font-bold text-slate-900">
+                {journal?.group_code ?? selectedGroup?.code ?? "—"}
+              </p>
+              {selectedGroup?.is_archived && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-200/80 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                  <Archive className="h-3 w-3" />
+                  Архів
+                </span>
+              )}
+            </div>
             <p className="mt-1 truncate text-xs text-slate-500">
               Студентів у списку: {journalStats.totalStudents}
             </p>
@@ -1186,17 +1211,38 @@ export function GroupJournalPage(): ReactElement {
                 id="group-select"
                 value={selectedGroupId ?? ""}
                 onChange={(e) => {
-                  setSelectedGroupId(e.target.value);
+                  setSelectedGroupId(e.target.value || null);
                   setSelectedSubmissionId(null);
                 }}
                 className="mt-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
               >
-                {groupList.map((grp) => (
-                  <option key={grp.id} value={grp.id}>
-                    {grp.code} — {grp.specialty} ({grp.course_year} курс)
-                  </option>
-                ))}
+                {visibleGroups.length === 0 ? (
+                  <option value="">Активних груп немає</option>
+                ) : (
+                  visibleGroups.map((grp) => (
+                    <option key={grp.id} value={grp.id}>
+                      {grp.code} — {grp.specialty} ({grp.course_year} курс)
+                      {grp.is_archived ? " • Архів" : ""}
+                    </option>
+                  ))
+                )}
               </select>
+            </div>
+
+            <div className="self-end">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                <input
+                  type="checkbox"
+                  checked={showArchivedGroups}
+                  onChange={(e) => setShowArchivedGroups(e.target.checked)}
+                  className="h-4 w-4 rounded accent-slate-700"
+                />
+                <Archive className="h-3.5 w-3.5 text-slate-500" />
+                <span>
+                  Показувати архівні групи
+                  {archivedGroupsCount > 0 ? ` (${archivedGroupsCount})` : ""}
+                </span>
+              </label>
             </div>
 
             {/* Фільтр за навчальним курсом */}
@@ -1275,7 +1321,24 @@ export function GroupJournalPage(): ReactElement {
       </section>
 
       {/* Матриця електронного журналу групи */}
-      {isLoadingJournal ? (
+      {selectedGroupId === null ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-xs">
+          <Archive className="mx-auto h-10 w-10 text-slate-300" />
+          <p className="mt-3 text-sm font-semibold text-slate-700">
+            Активних академічних груп не знайдено
+          </p>
+          {archivedGroupsCount > 0 && !showArchivedGroups && (
+            <button
+              type="button"
+              onClick={() => setShowArchivedGroups(true)}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              Показати архівні групи ({archivedGroupsCount})
+            </button>
+          )}
+        </div>
+      ) : isLoadingJournal ? (
         <div className="flex min-h-[35vh] flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-8">
           <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
           <p className="mt-2.5 text-xs font-medium text-slate-600">
@@ -1296,9 +1359,17 @@ export function GroupJournalPage(): ReactElement {
           <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
               <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  Відомість групи {journal.group_code} ({journal.specialty})
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Відомість групи {journal.group_code} ({journal.specialty})
+                  </h2>
+                  {selectedGroup?.is_archived && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-200/80 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                      <Archive className="h-3 w-3" />
+                      Архів
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-500">
                   Натисніть на клітинку з оцінкою, щоб відкрити звіт
                   автоперевірки, перевірити антиплагіат або вручну скоригувати
