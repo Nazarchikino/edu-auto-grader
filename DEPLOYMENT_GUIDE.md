@@ -460,9 +460,16 @@ pytest -c backend/pyproject.toml
 npm --prefix frontend run typecheck
 npm --prefix frontend run lint
 npm --prefix frontend run build
+
+# E2E-тести (Playwright Chromium; потребує запущеного dev-бекенду на 127.0.0.1:8000 і засіяної БД)
+npx --prefix frontend playwright install chromium
+npm --prefix frontend run test:e2e
 ```
 
-✅ **Очікуваний результат:** `ruff` → `All checks passed!`; `mypy` → `Success: no issues found in N source files`; `pytest` — усі тести `passed`; `typecheck` і `lint` завершуються без помилок; `build` створює `frontend/dist/`.
+✅ **Очікуваний результат:** `ruff` → `All checks passed!`; `mypy` → `Success: no issues found in N source files`; `pytest` — усі тести `passed`; `typecheck` і `lint` завершуються без помилок; `build` створює `frontend/dist/`; `test:e2e` проганяє сценарії для `desktop-chromium` (`1440×900`) і `mobile-chromium` (`390×844`) з автоматичним створенням та очищенням ізольованих тестових студентів.
+
+> [!NOTE]
+> Для стабільного повторного прогону E2E-тестів рекомендовано запускати тестовий бекенд із `ENABLE_LOGIN_RATE_LIMIT=false` та `QUIZ_RETRY_COOLDOWN_SECONDS=0` (саме так налаштовано job `e2e` у `.github/workflows/ci.yml`). Якщо Vite dev-сервер уже піднятий на `http://127.0.0.1:5173`, Playwright автоматично його перевикористає; для зовнішнього стенду передайте `E2E_BASE_URL`. Доступні також команди `npm --prefix frontend run test:e2e:headed` і `npm --prefix frontend run test:e2e:ui`.
 
 > [!NOTE]
 > Тести бекенду використовують in-memory SQLite-адаптер (`backend/tests/conftest.py`), тому **не потребують** запущеного PostgreSQL. Параметр `-c backend/pyproject.toml` гарантує, що з кореня репозиторію підхопиться конфігурація pytest (`asyncio_mode = "auto"`, `testpaths`), як у CI.
