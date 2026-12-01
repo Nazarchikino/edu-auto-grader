@@ -39,6 +39,7 @@ export interface HtmlSandboxProps {
 }
 
 type SandboxViewMode = "split" | "editor" | "preview";
+type MobileSandboxTab = "editor" | "preview";
 type EditorColorTheme = "vs-dark" | "light";
 
 type DraftSaveState =
@@ -235,6 +236,7 @@ export function HtmlSandbox({
   );
   const [autoPreview, setAutoPreview] = useState<boolean>(true);
   const [viewMode, setViewMode] = useState<SandboxViewMode>("split");
+  const [mobileTab, setMobileTab] = useState<MobileSandboxTab>("editor");
   const [editorTheme, setEditorTheme] = useState<EditorColorTheme>("vs-dark");
 
   const loadedDraftKeyRef = useRef<string>(draftStorageKey);
@@ -386,24 +388,27 @@ export function HtmlSandbox({
   };
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+    <div
+      className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+      data-testid="html-sandbox"
+    >
       {/* Верхня панель керування HTML-пісочницею */}
       <div className="flex flex-col justify-between gap-3 border-b border-slate-200 bg-slate-900 px-4 py-3.5 text-slate-100 sm:flex-row sm:items-center sm:px-5">
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
             <Code2 className="h-4 w-4" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-bold text-white">
                 Інтерактивна HTML5-пісочниця
               </h3>
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                <ShieldCheck className="h-3 w-3" />
+                <ShieldCheck className="h-3 w-3 shrink-0" />
                 iframe sandbox
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="truncate text-xs text-slate-400">
               {practicalTitle} • Варіант №{variantNumber} ({lineCount} рядків,{" "}
               {code.length} симв.)
             </p>
@@ -411,9 +416,9 @@ export function HtmlSandbox({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Режим відображення: Split / Editor / Preview */}
+          {/* Режим відображення на десктопі: Split / Editor / Preview */}
           <div
-            className="inline-flex rounded-lg border border-slate-700 bg-slate-800 p-0.5"
+            className="hidden rounded-lg border border-slate-700 bg-slate-800 p-0.5 lg:inline-flex"
             role="group"
             aria-label="Режим відображення пісочниці"
           >
@@ -463,7 +468,7 @@ export function HtmlSandbox({
                 prev === "vs-dark" ? "light" : "vs-dark"
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
             title="Перемкнути тему редактора"
           >
             {editorTheme === "vs-dark" ? (
@@ -484,7 +489,7 @@ export function HtmlSandbox({
             type="button"
             onClick={handleResetTemplate}
             disabled={isSubmitting}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Скинути шаблон</span>
@@ -512,13 +517,13 @@ export function HtmlSandbox({
           ))}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
             <input
               type="checkbox"
               checked={autoPreview}
               onChange={(event) => setAutoPreview(event.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
             />
             <span>Автооновлення прев&apos;ю</span>
           </label>
@@ -527,7 +532,7 @@ export function HtmlSandbox({
             <button
               type="button"
               onClick={handleManualRefreshPreview}
-              className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700"
             >
               <Play className="h-3 w-3" />
               <span>Оновити прев&apos;ю</span>
@@ -536,109 +541,154 @@ export function HtmlSandbox({
         </div>
       </div>
 
+      {/* Мобільний перемикач вкладок «Код» / «Результат» (< lg) */}
+      <div
+        className="grid grid-cols-2 gap-1.5 border-b border-slate-200 bg-slate-100 p-2 lg:hidden"
+        role="tablist"
+        aria-label="Перемикання між редактором коду та результатом"
+      >
+        <button
+          type="button"
+          role="tab"
+          data-testid="html-sandbox-tab-editor"
+          aria-selected={mobileTab === "editor"}
+          onClick={() => setMobileTab("editor")}
+          className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+            mobileTab === "editor"
+              ? "bg-blue-600 text-white shadow-xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          <Code2 className="h-4 w-4" />
+          <span>Код</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="html-sandbox-tab-preview"
+          aria-selected={mobileTab === "preview"}
+          onClick={() => {
+            setPreviewDoc(code);
+            setMobileTab("preview");
+          }}
+          className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+            mobileTab === "preview"
+              ? "bg-blue-600 text-white shadow-xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          <Eye className="h-4 w-4" />
+          <span>Результат</span>
+        </button>
+      </div>
+
       {/* Робоча область: Monaco Editor + ізольований <iframe sandbox> */}
       <div
         className={`grid grid-cols-1 ${
-          viewMode === "split" ? "lg:grid-cols-2" : ""
-        } divide-y divide-slate-200 lg:divide-x lg:divide-y-0`}
+          viewMode === "split" ? "lg:grid-cols-2 lg:divide-x" : ""
+        } divide-slate-200`}
       >
-        {viewMode !== "preview" && (
-          <div className="flex flex-col">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono">index.html (Monaco Editor)</span>
-                {draftState.status === "pending" && (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <Loader2 className="h-3 w-3 animate-spin text-slate-500" />
-                    <span>Збереження чернетки...</span>
+        <div
+          className={`${mobileTab === "editor" ? "flex" : "hidden"} ${
+            viewMode === "preview" ? "lg:hidden" : "lg:flex"
+          } min-w-0 flex-col`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono">index.html (Monaco Editor)</span>
+              {draftState.status === "pending" && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin text-slate-500" />
+                  <span>Збереження чернетки...</span>
+                </span>
+              )}
+              {draftState.status === "saved" && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <Check className="h-3 w-3" />
+                  <span>
+                    Чернетку збережено ·{" "}
+                    {formatDraftSavedTime(draftState.savedAt)}
                   </span>
-                )}
-                {draftState.status === "saved" && (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <Check className="h-3 w-3" />
-                    <span>
-                      Чернетку збережено ·{" "}
-                      {formatDraftSavedTime(draftState.savedAt)}
-                    </span>
-                  </span>
-                )}
-                {draftState.status === "restored" && (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <History className="h-3 w-3" />
-                    <span>Чернетку відновлено</span>
-                  </span>
-                )}
-                {draftState.status === "error" && (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <AlertTriangle className="h-3 w-3" />
-                    <span>Автозбереження недоступне</span>
-                  </span>
-                )}
-              </div>
-              <span className="text-[11px] font-normal text-slate-500">
-                Стандарт: HTML5 • Кодування: UTF-8
-              </span>
+                </span>
+              )}
+              {draftState.status === "restored" && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <History className="h-3 w-3" />
+                  <span>Чернетку відновлено</span>
+                </span>
+              )}
+              {draftState.status === "error" && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  <span>Автозбереження недоступне</span>
+                </span>
+              )}
             </div>
-            <div className="h-[460px] w-full">
-              <Editor
-                height="460px"
-                defaultLanguage="html"
-                language="html"
-                theme={editorTheme}
-                value={code}
-                onChange={(nextValue) => handleCodeChange(nextValue ?? "")}
-                options={{
-                  minimap: { enabled: false },
-                  fontSize: 13,
-                  lineNumbers: "on",
-                  wordWrap: "on",
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                  tabSize: 2,
-                  formatOnPaste: true,
-                }}
-              />
-            </div>
+            <span className="text-[11px] font-normal text-slate-500">
+              Стандарт: HTML5 • Кодування: UTF-8
+            </span>
           </div>
-        )}
+          <div className="h-[360px] w-full sm:h-[420px] lg:h-[460px]">
+            <Editor
+              height="100%"
+              defaultLanguage="html"
+              language="html"
+              theme={editorTheme}
+              value={code}
+              onChange={(nextValue) => handleCodeChange(nextValue ?? "")}
+              options={{
+                minimap: { enabled: false },
+                fontSize: 13,
+                lineNumbers: "on",
+                wordWrap: "on",
+                scrollBeyondLastLine: false,
+                automaticLayout: true,
+                tabSize: 2,
+                formatOnPaste: true,
+              }}
+            />
+          </div>
+        </div>
 
-        {viewMode !== "editor" && (
-          <div className="flex flex-col bg-slate-100/60">
-            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700">
-              <span className="inline-flex items-center gap-1.5">
-                <Eye className="h-3.5 w-3.5 text-blue-600" />
-                Живий рендеринг браузера
-              </span>
-              <span className="font-mono text-[11px] font-normal text-slate-500">
-                &lt;iframe sandbox=&quot;&quot;&gt; (скрипти заблоковано)
-              </span>
-            </div>
-            <div className="h-[460px] w-full bg-white">
-              <iframe
-                title={`Живе прев'ю HTML5 — Варіант №${variantNumber}`}
-                sandbox=""
-                srcDoc={previewDoc}
-                className="h-full w-full border-0 bg-white"
-              />
-            </div>
+        <div
+          className={`${mobileTab === "preview" ? "flex" : "hidden"} ${
+            viewMode === "editor" ? "lg:hidden" : "lg:flex"
+          } min-w-0 flex-col bg-slate-100/60`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700">
+            <span className="inline-flex items-center gap-1.5">
+              <Eye className="h-3.5 w-3.5 text-blue-600" />
+              Живий рендеринг браузера
+            </span>
+            <span className="font-mono text-[11px] font-normal text-slate-500">
+              &lt;iframe sandbox=&quot;&quot;&gt; (скрипти заблоковано)
+            </span>
           </div>
-        )}
+          <div className="h-[360px] w-full bg-white sm:h-[420px] lg:h-[460px]">
+            <iframe
+              title={`Живе прев'ю HTML5 — Варіант №${variantNumber}`}
+              sandbox=""
+              srcDoc={previewDoc}
+              className="h-full w-full border-0 bg-white"
+            />
+          </div>
+        </div>
       </div>
 
       {/* Нижня панель відправки HTML-коду на серверний валідатор BeautifulSoup4 */}
@@ -654,8 +704,9 @@ export function HtmlSandbox({
         <button
           type="button"
           onClick={handleSubmit}
+          data-testid="html-sandbox-submit-button"
           disabled={isSubmitting || code.trim().length === 0}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {isSubmitting ? (
             <>

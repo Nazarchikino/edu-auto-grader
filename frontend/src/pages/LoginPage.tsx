@@ -102,11 +102,17 @@ export function LoginPage(): ReactElement {
           </p>
         </div>
 
-        <div className="mt-8 rounded-2xl border border-slate-200 bg-white px-6 py-8 shadow-sm sm:px-8">
-          <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+        <div className="mt-8 rounded-2xl border border-slate-200 bg-white px-5 py-7 shadow-sm sm:px-8 sm:py-8">
+          <form
+            className="space-y-5"
+            onSubmit={handleSubmit}
+            noValidate
+            data-testid="login-form"
+          >
             {errorMessage !== null && (
               <div
                 role="alert"
+                data-testid="login-error-alert"
                 className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-medium text-rose-700"
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
@@ -131,10 +137,11 @@ export function LoginPage(): ReactElement {
                   type="email"
                   autoComplete="email"
                   required
+                  data-testid="login-email-input"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   placeholder="name@kpefk.lcloud.in.ua"
-                  className="block w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className="block min-h-[44px] w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
             </div>
@@ -156,10 +163,11 @@ export function LoginPage(): ReactElement {
                   type="password"
                   autoComplete="current-password"
                   required
+                  data-testid="login-password-input"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   placeholder="••••••••"
-                  className="block w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className="block min-h-[44px] w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
             </div>
@@ -167,7 +175,8 @@ export function LoginPage(): ReactElement {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/40 disabled:cursor-not-allowed disabled:opacity-60"
+              data-testid="login-submit-button"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600/40 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {isSubmitting ? (
                 <>

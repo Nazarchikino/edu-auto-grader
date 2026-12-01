@@ -210,13 +210,16 @@ function ModuleRowCard({
     (module.practical_id === null || module.practical_score !== null);
 
   return (
-    <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 transition-colors hover:border-blue-300 hover:bg-white sm:flex-row sm:items-center">
+    <div
+      data-testid={`module-card-${module.id}`}
+      className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 transition-colors hover:border-blue-300 hover:bg-white sm:flex-row sm:items-center sm:p-4"
+    >
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center rounded-md bg-slate-200/80 px-2 py-0.5 text-xs font-bold text-slate-700">
             Тема №{module.order_index}
           </span>
-          <h4 className="text-sm font-semibold text-slate-900">
+          <h4 className="break-words text-sm font-semibold text-slate-900">
             {module.title}
           </h4>
         </div>
@@ -281,7 +284,8 @@ function ModuleRowCard({
       <div className="flex shrink-0 items-center gap-2">
         <Link
           to={`/student/modules/${module.id}`}
-          className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold shadow-2xs transition-colors sm:w-auto ${
+          data-testid={`module-open-link-${module.id}`}
+          className={`inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold shadow-2xs transition-colors sm:w-auto ${
             isCompleted
               ? "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
               : "bg-blue-600 text-white hover:bg-blue-700"
@@ -404,9 +408,9 @@ export function CoursesPage(): ReactElement {
   const studentListNumber = user?.list_number ?? 1;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto max-w-6xl min-w-0 space-y-5 sm:space-y-6">
       {/* Шапка-огляд успішності студента */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-6">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
@@ -442,13 +446,13 @@ export function CoursesPage(): ReactElement {
         </div>
 
         {/* Картки зведених показників */}
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+        <div className="mt-5 grid grid-cols-2 gap-2.5 sm:mt-6 sm:gap-3 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1 text-xs font-medium text-slate-500">
               <span>Загальний прогрес</span>
-              <Layers className="h-4 w-4 text-blue-600" />
+              <Layers className="h-4 w-4 shrink-0 text-blue-600" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
+            <p className="mt-2 text-xl font-bold text-slate-900 sm:text-2xl">
               {summaryStats.overallProgress}%
             </p>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
@@ -459,12 +463,12 @@ export function CoursesPage(): ReactElement {
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1 text-xs font-medium text-slate-500">
               <span>Завершені модулі</span>
-              <BookOpen className="h-4 w-4 text-emerald-600" />
+              <BookOpen className="h-4 w-4 shrink-0 text-emerald-600" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
+            <p className="mt-2 text-xl font-bold text-slate-900 sm:text-2xl">
               {summaryStats.completedModules}{" "}
               <span className="text-sm font-normal text-slate-500">
                 / {summaryStats.totalModules}
@@ -475,12 +479,12 @@ export function CoursesPage(): ReactElement {
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1 text-xs font-medium text-slate-500">
               <span>Складені тести-допуски</span>
-              <CheckCircle2 className="h-4 w-4 text-indigo-600" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-indigo-600" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
+            <p className="mt-2 text-xl font-bold text-slate-900 sm:text-2xl">
               {summaryStats.passedQuizzes}
             </p>
             <p className="mt-1 text-xs text-slate-500">
@@ -488,12 +492,12 @@ export function CoursesPage(): ReactElement {
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1 text-xs font-medium text-slate-500">
               <span>Оцінені практичні</span>
-              <Award className="h-4 w-4 text-amber-600" />
+              <Award className="h-4 w-4 shrink-0 text-amber-600" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
+            <p className="mt-2 text-xl font-bold text-slate-900 sm:text-2xl">
               {summaryStats.gradedPracticals}
             </p>
             <p className="mt-1 text-xs text-slate-500">
@@ -580,7 +584,7 @@ export function CoursesPage(): ReactElement {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-6">
+        <div className="grid grid-cols-1 gap-5 sm:gap-6" data-testid="courses-list">
           {filteredCourses.map((course) => {
             const meta = COURSE_VISUAL_META[course.slug];
             const CourseIcon = meta.icon;
@@ -591,17 +595,18 @@ export function CoursesPage(): ReactElement {
             return (
               <article
                 key={course.id}
+                data-testid={`course-card-${course.slug}`}
                 className={`overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs ${meta.accentBorderClass}`}
               >
-                <div className="p-6">
+                <div className="p-4 sm:p-6">
                   <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
-                    <div className="flex items-start gap-4">
+                    <div className="flex min-w-0 items-start gap-3 sm:gap-4">
                       <div
-                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border ${meta.iconBgClass}`}
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border sm:h-12 sm:w-12 ${meta.iconBgClass}`}
                       >
-                        <CourseIcon className="h-6 w-6" />
+                        <CourseIcon className="h-5 w-5 sm:h-6 sm:w-6" />
                       </div>
-                      <div className="space-y-1.5">
+                      <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
@@ -612,10 +617,10 @@ export function CoursesPage(): ReactElement {
                             {meta.formatBadge}
                           </span>
                         </div>
-                        <h3 className="text-lg font-bold text-slate-900">
+                        <h3 className="break-words text-base font-bold text-slate-900 sm:text-lg">
                           {course.title}
                         </h3>
-                        <p className="max-w-3xl text-sm leading-relaxed text-slate-600">
+                        <p className="max-w-3xl text-xs leading-relaxed text-slate-600 sm:text-sm">
                           {course.description}
                         </p>
                       </div>
@@ -649,8 +654,8 @@ export function CoursesPage(): ReactElement {
                   </div>
 
                   {/* Модулі курсу */}
-                  <div className="mt-6 space-y-3 border-t border-slate-100 pt-5">
-                    <div className="flex items-center justify-between">
+                  <div className="mt-5 space-y-3 border-t border-slate-100 pt-4 sm:mt-6 sm:pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                         Модулі курсу ({sortedModules.length})
                       </h4>
