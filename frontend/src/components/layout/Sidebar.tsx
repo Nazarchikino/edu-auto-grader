@@ -1,4 +1,4 @@
-import type { ComponentType, ReactElement } from "react";
+import { useEffect, type ComponentType, type ReactElement } from "react";
 import { NavLink } from "react-router-dom";
 import {
   BookOpen,
@@ -167,6 +167,36 @@ export interface SidebarProps {
 export function Sidebar({ isOpen, onClose }: SidebarProps): ReactElement | null {
   const { user } = useAuth();
 
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+
+    const handleResize = (): void => {
+      if (window.innerWidth >= 1024) {
+        onClose();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleResize);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [isOpen, onClose]);
+
   if (user === null) {
     return null;
   }
@@ -178,27 +208,31 @@ export function Sidebar({ isOpen, onClose }: SidebarProps): ReactElement | null 
     <>
       {isOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-xs lg:hidden"
+          data-testid="sidebar-overlay"
+          className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-sm lg:hidden"
           onClick={onClose}
           aria-hidden="true"
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col bg-slate-900 text-slate-100 transition-transform duration-200 ease-in-out lg:sticky lg:top-0 lg:bottom-auto lg:z-30 lg:h-screen lg:shrink-0 lg:self-start lg:translate-x-0 ${
+        id="app-sidebar"
+        data-testid="app-sidebar"
+        aria-label="Головна навігація"
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] flex-col bg-slate-900 text-slate-100 transition-transform duration-200 ease-in-out lg:sticky lg:top-0 lg:bottom-auto lg:z-30 lg:h-screen lg:max-w-none lg:shrink-0 lg:self-start lg:translate-x-0 ${
           isOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
         <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800 px-5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
               <ShieldCheck className="h-5 w-5" />
             </div>
-            <div>
-              <span className="block text-sm font-bold tracking-tight text-white">
+            <div className="min-w-0">
+              <span className="block truncate text-sm font-bold tracking-tight text-white">
                 Edu Auto Grader
               </span>
-              <span className="block text-xs text-slate-400">
+              <span className="block truncate text-xs text-slate-400">
                 kpefk.lcloud.in.ua
               </span>
             </div>
@@ -207,14 +241,24 @@ export function Sidebar({ isOpen, onClose }: SidebarProps): ReactElement | null 
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
+            data-testid="sidebar-close-button"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
             aria-label="Закрити меню навігації"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 space-y-6">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-5">
+          <div className="rounded-xl border border-slate-800 bg-slate-800/60 p-3 sm:hidden">
+            <p className="truncate text-sm font-semibold text-white">
+              {user.full_name}
+            </p>
+            <p className="mt-0.5 truncate text-xs text-slate-400">
+              {user.email}
+            </p>
+          </div>
+
           <div>
             <p className="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
               {sectionTitle}
@@ -228,7 +272,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps): ReactElement | null 
                     to={item.to}
                     onClick={onClose}
                     className={({ isActive }) =>
-                      `group flex items-start gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-colors ${
+                      `group flex min-h-[44px] items-start gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-colors ${
                         isActive
                           ? "bg-blue-600 text-white shadow-xs"
                           : "text-slate-300 hover:bg-slate-800/80 hover:text-white"

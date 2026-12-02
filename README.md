@@ -301,9 +301,13 @@ pytest
 npm --prefix frontend run typecheck
 npm --prefix frontend run lint
 npm --prefix frontend run build
+
+# E2E-тести (Playwright Chromium; потребує активного PostgreSQL + FastAPI на :8000)
+npx --prefix frontend playwright install chromium
+npm --prefix frontend run test:e2e
 ```
 
-*(За потреби явного підключення параметрів `pytest` із кореня репозиторію використовуйте `pytest -c backend/pyproject.toml`.)*
+*(За потреби явного підключення параметрів `pytest` із кореня репозиторію використовуйте `pytest -c backend/pyproject.toml`. Для E2E-тестів також доступні інтерактивні режими `npm --prefix frontend run test:e2e:headed` і `npm --prefix frontend run test:e2e:ui`; базовий URL та облікові дані можна перевизначити через `E2E_BASE_URL` і `E2E_ADMIN_EMAIL`/`E2E_ADMIN_PASSWORD`, `E2E_TEACHER_EMAIL`/`E2E_TEACHER_PASSWORD`, `E2E_STUDENT_EMAIL`/`E2E_STUDENT_PASSWORD`.)*
 
 ---
 

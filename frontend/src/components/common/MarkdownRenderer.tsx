@@ -268,7 +268,7 @@ function parseInlineNodes(
         nodes.push(
           <code
             key={`${keyPrefix}-code-${tokenIndex}`}
-            className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[0.85em] font-medium text-blue-800"
+            className="break-words rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[0.85em] font-medium text-blue-800"
           >
             {codeText}
           </code>
@@ -298,7 +298,7 @@ function parseInlineNodes(
                   key={`${keyPrefix}-img-${tokenIndex}`}
                   type="button"
                   onClick={() => handleClick({ src: safeUrl, alt })}
-                  className="mx-1 inline-flex cursor-zoom-in items-center rounded-lg border border-slate-200 bg-white p-1 align-middle shadow-2xs transition hover:border-blue-400"
+                  className="mx-1 inline-flex max-w-full cursor-zoom-in items-center rounded-lg border border-slate-200 bg-white p-1 align-middle shadow-2xs transition hover:border-blue-400"
                   title={
                     alt.length > 0
                       ? `${alt} (натисніть для збільшення)`
@@ -310,7 +310,7 @@ function parseInlineNodes(
                     alt={alt}
                     loading="lazy"
                     referrerPolicy="no-referrer"
-                    className="max-h-40 max-w-full rounded object-contain"
+                    className="h-auto max-h-40 max-w-full rounded object-contain"
                   />
                 </button>
               );
@@ -318,14 +318,14 @@ function parseInlineNodes(
               nodes.push(
                 <span
                   key={`${keyPrefix}-img-${tokenIndex}`}
-                  className="mx-1 inline-flex items-center rounded-lg border border-slate-200 bg-white p-1 align-middle shadow-2xs"
+                  className="mx-1 inline-flex max-w-full items-center rounded-lg border border-slate-200 bg-white p-1 align-middle shadow-2xs"
                 >
                   <img
                     src={safeUrl}
                     alt={alt}
                     loading="lazy"
                     referrerPolicy="no-referrer"
-                    className="max-h-40 max-w-full rounded object-contain"
+                    className="h-auto max-h-40 max-w-full rounded object-contain"
                   />
                 </span>
               );
@@ -336,14 +336,14 @@ function parseInlineNodes(
                   href={safeUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="mx-1 inline-flex items-center rounded-lg border border-slate-200 bg-white p-1 align-middle shadow-2xs transition hover:border-blue-400"
+                  className="mx-1 inline-flex max-w-full items-center rounded-lg border border-slate-200 bg-white p-1 align-middle shadow-2xs transition hover:border-blue-400"
                 >
                   <img
                     src={safeUrl}
                     alt={alt}
                     loading="lazy"
                     referrerPolicy="no-referrer"
-                    className="max-h-40 max-w-full rounded object-contain"
+                    className="h-auto max-h-40 max-w-full rounded object-contain"
                   />
                 </a>
               );
@@ -395,10 +395,10 @@ function parseInlineNodes(
                 href={safeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/90 px-2.5 py-1 text-xs font-semibold text-rose-800 no-underline transition-colors hover:border-rose-300 hover:bg-rose-100"
+                className="inline-flex max-w-full flex-wrap items-center gap-1.5 break-words rounded-lg border border-rose-200 bg-rose-50/90 px-2.5 py-1 text-xs font-semibold text-rose-800 no-underline transition-colors hover:border-rose-300 hover:bg-rose-100"
               >
                 <FileText className="h-3.5 w-3.5 shrink-0 text-rose-600" />
-                <span>{labelNodes}</span>
+                <span className="break-words">{labelNodes}</span>
                 <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
                   PDF
                 </span>
@@ -410,7 +410,7 @@ function parseInlineNodes(
               <a
                 key={`${keyPrefix}-hash-${tokenIndex}`}
                 href={safeUrl}
-                className="font-medium text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+                className="break-words font-medium text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
               >
                 {labelNodes}
               </a>
@@ -422,9 +422,9 @@ function parseInlineNodes(
                 href={safeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+                className="inline-flex max-w-full items-center gap-1 break-words font-medium text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
               >
-                <span>{labelNodes}</span>
+                <span className="break-words">{labelNodes}</span>
                 <ExternalLink className="h-3 w-3 shrink-0" />
               </a>
             );
@@ -1076,7 +1076,7 @@ export function MarkdownRenderer({
           return (
             <div
               key={key}
-              className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-2xs"
+              className="w-full max-w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-2xs"
             >
               {block.language.length > 0 && (
                 <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/70 px-3.5 py-1.5">
@@ -1086,7 +1086,7 @@ export function MarkdownRenderer({
                 </div>
               )}
               <pre
-                className={`p-4 font-mono text-xs leading-relaxed text-slate-100 ${
+                className={`max-w-full p-3 font-mono text-xs leading-relaxed text-slate-100 sm:p-4 ${
                   shouldWrap
                     ? "whitespace-pre-wrap break-words"
                     : "overflow-x-auto"
@@ -1102,7 +1102,7 @@ export function MarkdownRenderer({
           return (
             <blockquote
               key={key}
-              className="space-y-2 rounded-r-xl border-l-4 border-blue-500 bg-blue-50/60 px-4 py-3 text-sm text-slate-700"
+              className="max-w-full space-y-2 rounded-r-xl border-l-4 border-blue-500 bg-blue-50/60 px-3.5 py-3 text-sm text-slate-700 sm:px-4"
             >
               {renderBlocks(block.blocks, `${key}-bq`)}
             </blockquote>
@@ -1112,7 +1112,7 @@ export function MarkdownRenderer({
           return (
             <div
               key={key}
-              className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-2xs"
+              className="w-full max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-2xs"
             >
               <table className="min-w-full divide-y divide-slate-200 text-xs sm:text-sm">
                 <thead className="bg-slate-50">
@@ -1121,7 +1121,7 @@ export function MarkdownRenderer({
                       <th
                         key={`${key}-th-${colIdx}`}
                         scope="col"
-                        className={`border-r border-slate-200 px-3.5 py-2.5 font-semibold text-slate-900 last:border-r-0 ${getAlignmentClass(
+                        className={`border-r border-slate-200 px-2.5 py-2 font-semibold text-slate-900 last:border-r-0 sm:px-3.5 sm:py-2.5 ${getAlignmentClass(
                           block.alignments[colIdx] ?? "left"
                         )}`}
                       >
@@ -1143,7 +1143,7 @@ export function MarkdownRenderer({
                       {row.map((cellText, colIdx) => (
                         <td
                           key={`${key}-td-${rowIdx}-${colIdx}`}
-                          className={`border-r border-slate-100 px-3.5 py-2 align-top text-slate-700 last:border-r-0 ${getAlignmentClass(
+                          className={`border-r border-slate-100 px-2.5 py-2 align-top text-slate-700 last:border-r-0 sm:px-3.5 ${getAlignmentClass(
                             block.alignments[colIdx] ?? "left"
                           )}`}
                         >
@@ -1179,7 +1179,7 @@ export function MarkdownRenderer({
           return (
             <figure
               key={key}
-              className="my-2 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3 shadow-2xs"
+              className="my-2 max-w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-2 shadow-2xs sm:p-3"
             >
               <button
                 type="button"
@@ -1198,7 +1198,7 @@ export function MarkdownRenderer({
                   alt={block.alt}
                   loading="lazy"
                   referrerPolicy="no-referrer"
-                  className={`mx-auto w-auto max-w-full rounded object-contain ${
+                  className={`mx-auto h-auto w-auto max-w-full rounded object-contain ${
                     compact ? "max-h-80" : "max-h-[480px]"
                   }`}
                 />
@@ -1276,7 +1276,7 @@ export function MarkdownRenderer({
   return (
     <>
       <div
-        className={`${compact ? "space-y-3" : "space-y-4"} text-slate-700 ${className}`.trim()}
+        className={`min-w-0 max-w-full break-words ${compact ? "space-y-3" : "space-y-4"} text-slate-700 ${className}`.trim()}
       >
         {renderBlocks(blocks, "blk")}
       </div>

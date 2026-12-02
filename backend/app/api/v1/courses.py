@@ -18,7 +18,7 @@ from app.api.deps import (
     get_db,
     require_role,
 )
-from app.core.config import settings
+from app.core.config import COURSE_MEDIA_UPLOADS_SUBDIR, settings
 from app.core.exceptions import DomainError
 from app.core.upload_utils import read_upload_file_limited
 from app.models.course import (
@@ -110,15 +110,23 @@ def _matches_raster_image_magic_bytes(suffix: str, file_bytes: bytes) -> bool:
 
 def _save_course_media_file(
     *,
-    media_dir: Path,
+    uploads_dir: Path,
     course_slug: str,
     ext_no_dot: str,
     file_bytes: bytes,
 ) -> tuple[str, Path]:
-    """Безпечно записує ілюстрацію у `COURSE_MEDIA_DIR/<slug>/uploads/` (для threadpool)."""
-    media_root = media_dir.resolve()
-    target_dir = (media_root / course_slug / "uploads").resolve()
-    if target_dir == media_root or not target_dir.is_relative_to(media_root):
+    """Безпечно записує ілюстрацію у `UPLOADS_DIR/course_media/<slug>/` (для threadpool)."""
+    uploads_root = uploads_dir.resolve()
+    media_root = (uploads_root / COURSE_MEDIA_UPLOADS_SUBDIR).resolve()
+    if media_root == uploads_root or not media_root.is_relative_to(uploads_root):
+        raise DomainError(
+            "Небезпечний шлях каталогу медіафайлів курсу.",
+            code="UNSAFE_MEDIA_PATH",
+            status_code=422,
+        )
+
+    target_dir = (media_root / course_slug).resolve()
+    if target_dir.parent != media_root or not target_dir.is_relative_to(media_root):
         raise DomainError(
             "Небезпечний шлях каталогу медіафайлів курсу.",
             code="UNSAFE_MEDIA_PATH",
@@ -1169,7 +1177,7 @@ async def upload_course_media(
     ext_no_dot = actual_suffix.lstrip(".")
     stored_filename, _saved_path = await run_in_threadpool(
         _save_course_media_file,
-        media_dir=settings.COURSE_MEDIA_DIR,
+        uploads_dir=settings.UPLOADS_DIR,
         course_slug=course.slug.value,
         ext_no_dot=ext_no_dot,
         file_bytes=file_bytes,

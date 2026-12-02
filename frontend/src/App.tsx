@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useState, type ReactElement } from "react";
 import {
   BrowserRouter,
   Navigate,
   Outlet,
   Route,
   Routes,
+  useLocation,
   useNavigate,
 } from "react-router-dom";
 import { CheckCircle2, X } from "lucide-react";
@@ -13,25 +14,35 @@ import {
   getDefaultHomePath,
   useAuth,
 } from "./context/AuthContext";
+import { PageLoader } from "./components/common/PageLoader";
+import { RouteErrorBoundary } from "./components/common/RouteErrorBoundary";
 import { ChangePasswordModal } from "./components/layout/ChangePasswordModal";
 import { Navbar } from "./components/layout/Navbar";
 import { RoleGuard } from "./components/layout/RoleGuard";
 import { Sidebar } from "./components/layout/Sidebar";
 import { LoginPage } from "./pages/LoginPage";
-import { AdminAcademicYearPage } from "./pages/admin/AdminAcademicYearPage";
-import { AdminAuditLogsPage } from "./pages/admin/AdminAuditLogsPage";
-import { AdminUsersPage } from "./pages/admin/AdminUsersPage";
-import { CoursesPage } from "./pages/student/CoursesPage";
-import { GradebookPage } from "./pages/student/GradebookPage";
-import { ModuleViewPage } from "./pages/student/ModuleViewPage";
-import { CourseEditorPage } from "./pages/teacher/CourseEditorPage";
-import { GroupJournalPage } from "./pages/teacher/GroupJournalPage";
-import { ReviewQueuePage } from "./pages/teacher/ReviewQueuePage";
-import { RuleBuilderPage } from "./pages/teacher/RuleBuilderPage";
+
+const CoursesPage = lazy(() => import("./pages/student/CoursesPage"));
+const ModuleViewPage = lazy(() => import("./pages/student/ModuleViewPage"));
+const GradebookPage = lazy(() => import("./pages/student/GradebookPage"));
+
+const ReviewQueuePage = lazy(() => import("./pages/teacher/ReviewQueuePage"));
+const CourseEditorPage = lazy(() => import("./pages/teacher/CourseEditorPage"));
+const RuleBuilderPage = lazy(() => import("./pages/teacher/RuleBuilderPage"));
+const GroupJournalPage = lazy(() => import("./pages/teacher/GroupJournalPage"));
+
+const AdminUsersPage = lazy(() => import("./pages/admin/AdminUsersPage"));
+const AdminAuditLogsPage = lazy(
+  () => import("./pages/admin/AdminAuditLogsPage")
+);
+const AdminAcademicYearPage = lazy(
+  () => import("./pages/admin/AdminAcademicYearPage")
+);
 
 function ProtectedAppLayout(): ReactElement {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] =
@@ -59,25 +70,30 @@ function ProtectedAppLayout(): ReactElement {
   };
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen overflow-x-clip bg-slate-50 text-slate-900">
       <Sidebar
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <Navbar
+          isSidebarOpen={isSidebarOpen}
           onOpenSidebar={() => setIsSidebarOpen(true)}
           onOpenChangePassword={() => setIsPasswordModalOpen(true)}
         />
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">
-          <Outlet />
+        <main className="min-w-0 flex-1 p-3 sm:p-6 lg:p-8">
+          <RouteErrorBoundary resetKey={location.pathname}>
+            <Suspense fallback={<PageLoader />}>
+              <Outlet />
+            </Suspense>
+          </RouteErrorBoundary>
         </main>
       </div>
 
       {passwordToast !== null && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-40 flex max-w-sm items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 shadow-lg"
+          className="fixed right-3 bottom-4 left-3 z-40 flex max-w-sm items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 shadow-lg sm:right-4 sm:left-auto"
         >
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
           <span className="flex-1">{passwordToast}</span>

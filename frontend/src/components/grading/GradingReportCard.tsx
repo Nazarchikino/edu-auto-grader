@@ -416,9 +416,9 @@ export function GradingReportCard({
       aria-label="Детальний звіт автоперевірки практичної роботи"
     >
       {/* Шапка звіту автоперевірки */}
-      <div className="border-b border-slate-200 bg-slate-50/70 p-5 sm:p-6">
+      <div className="border-b border-slate-200 bg-slate-50/70 p-4 sm:p-6">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               {submission.course_slug !== null && (
                 <span className="inline-flex items-center rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-xs font-bold text-slate-800">
@@ -649,7 +649,7 @@ export function GradingReportCard({
       </div>
 
       {/* Зведена шкала виконання критеріїв та фільтри */}
-      <div className="border-b border-slate-100 bg-white px-5 py-4 sm:px-6">
+      <div className="border-b border-slate-100 bg-white px-4 py-4 sm:px-6">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -743,7 +743,7 @@ export function GradingReportCard({
       </div>
 
       {/* Список карток розбору критеріїв */}
-      <div className="space-y-3 p-5 sm:p-6">
+      <div className="space-y-3 p-4 sm:p-6">
         {filteredResults.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 p-8 text-center">
             {filterMode === "failed" ? (

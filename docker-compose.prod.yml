@@ -42,13 +42,14 @@ services:
       ENABLE_RETENTION_CLEANUP_TASK: ${ENABLE_RETENTION_CLEANUP_TASK:-true}
       QUIZ_PASS_THRESHOLD_PERCENT: ${QUIZ_PASS_THRESHOLD_PERCENT:-70.0}
       QUIZ_RETRY_COOLDOWN_SECONDS: ${QUIZ_RETRY_COOLDOWN_SECONDS:-300}
+      MAX_COURSE_MEDIA_UPLOAD_BYTES: ${MAX_COURSE_MEDIA_UPLOAD_BYTES:-5242880}
       FORWARDED_ALLOW_IPS: "*"
     volumes:
       - uploads_data_prod:/app/uploads
-      # Каталог /app/content/media належить appuser і доступний на запис для завантаження
-      # ілюстрацій лекцій (/media/courses/{slug}/uploads/). Для збереження завантажених
-      # викладачами зображень між перезбірками контейнера можна додатково змонтувати volume
-      # на /app/content/media або окремо на підкаталоги uploads.
+      # Постійний том uploads_data_prod (/app/uploads) зберігає здачі студентів,
+      # файли-заготовки практичних (/app/uploads/templates/) та завантажені викладачами
+      # ілюстрації лекцій (/app/uploads/course_media/<slug>/). Вбудовані статичні медіа
+      # курсів із Git залишаються у /app/content/media всередині Docker-образу.
     depends_on:
       db:
         condition: service_healthy
@@ -83,6 +84,12 @@ services:
     networks:
       - edge
       - internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 networks:
   internal:

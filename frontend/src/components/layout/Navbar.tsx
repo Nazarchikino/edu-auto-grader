@@ -63,11 +63,13 @@ function resolvePageTitle(pathname: string): string {
 }
 
 export interface NavbarProps {
+  isSidebarOpen?: boolean;
   onOpenSidebar: () => void;
   onOpenChangePassword: () => void;
 }
 
 export function Navbar({
+  isSidebarOpen = false,
   onOpenSidebar,
   onOpenChangePassword,
 }: NavbarProps): ReactElement | null {
@@ -88,37 +90,38 @@ export function Navbar({
   };
 
   return (
-    <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6">
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 backdrop-blur-sm sm:gap-4 sm:px-6">
+      <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
         <button
           type="button"
           onClick={onOpenSidebar}
-          className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
+          data-testid="mobile-menu-button"
+          aria-expanded={isSidebarOpen}
+          aria-controls="app-sidebar"
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
           aria-label="Відкрити меню навігації"
         >
           <Menu className="h-5 w-5" />
         </button>
 
         <div className="min-w-0">
-          <h1 className="truncate text-base font-bold text-slate-900 sm:text-lg">
+          <h1 className="truncate text-sm font-bold text-slate-900 sm:text-lg">
             {pageTitle}
           </h1>
         </div>
       </div>
 
-      <div className="flex items-center gap-3 sm:gap-4">
+      <div className="flex shrink-0 items-center gap-2 sm:gap-4">
         {user.role === "student" && (
-          <div className="hidden md:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700">
+          <div className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 md:flex">
             <span>Група: {user.group_code ?? "—"}</span>
             <span className="text-slate-300">•</span>
-            <span>
-              Варіант за списком: №{user.list_number ?? 1}
-            </span>
+            <span>Варіант за списком: №{user.list_number ?? 1}</span>
           </div>
         )}
 
-        <div className="flex items-center gap-2.5">
-          <div className="hidden sm:flex flex-col items-end">
+        <div className="hidden items-center gap-2.5 sm:flex">
+          <div className="flex flex-col items-end">
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-slate-900">
                 {user.full_name}
@@ -132,33 +135,30 @@ export function Navbar({
             </div>
             <span className="text-xs text-slate-500">{user.email}</span>
           </div>
-
-          <span
-            className={`inline-flex sm:hidden items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${roleBadge.className}`}
-          >
-            {roleBadge.label}
-          </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={onOpenChangePassword}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+            data-testid="change-password-button"
+            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 sm:px-3"
             title="Змінити пароль"
             aria-label="Змінити пароль"
           >
-            <KeyRound className="h-4 w-4" />
+            <KeyRound className="h-4 w-4 shrink-0" />
             <span className="hidden md:inline">Змінити пароль</span>
           </button>
 
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+            data-testid="logout-button"
+            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 sm:px-3"
             title="Вийти з облікового запису"
+            aria-label="Вийти з облікового запису"
           >
-            <LogOut className="h-4 w-4" />
+            <LogOut className="h-4 w-4 shrink-0" />
             <span className="hidden sm:inline">Вийти</span>
           </button>
         </div>
