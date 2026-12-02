@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { E2E_CREDENTIALS, apiLogin, loginAs } from "./helpers/auth";
+import { apiLogin, loginAs } from "./helpers/auth";
 import {
   buildValidHtmlModule1,
   createIsolatedE2EStudent,
@@ -24,15 +24,7 @@ test.describe("05. Мобільна адаптація кабінету студ
     page,
     request,
   }) => {
-    const teacherTokens = await apiLogin(
-      request,
-      E2E_CREDENTIALS.teacher.email,
-      E2E_CREDENTIALS.teacher.password
-    );
-    const htmlModule1 = await getHtmlModule1Context(
-      request,
-      teacherTokens.access_token
-    );
+    const htmlModule1 = await getHtmlModule1Context(request);
     const isolatedStudent = await createIsolatedE2EStudent(request, {
       prefix: "mobile",
       courseSlugs: ["html"],

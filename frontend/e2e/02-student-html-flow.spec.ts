@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { QuizQuestionTeacherRead } from "../src/types/course";
-import { E2E_CREDENTIALS, apiLogin, loginAs } from "./helpers/auth";
+import { loginAs } from "./helpers/auth";
 import {
   buildValidHtmlModule1,
   createIsolatedE2EStudent,
@@ -12,15 +12,7 @@ test.describe("02. Повний шлях студента в курсі HTML (т
     page,
     request,
   }) => {
-    const teacherTokens = await apiLogin(
-      request,
-      E2E_CREDENTIALS.teacher.email,
-      E2E_CREDENTIALS.teacher.password
-    );
-    const htmlModule1 = await getHtmlModule1Context(
-      request,
-      teacherTokens.access_token
-    );
+    const htmlModule1 = await getHtmlModule1Context(request);
     const isolatedStudent = await createIsolatedE2EStudent(request, {
       prefix: "htmlflow",
       courseSlugs: ["html"],

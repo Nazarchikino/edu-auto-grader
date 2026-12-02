@@ -9,6 +9,7 @@ import type {
 import type {
   CourseRead,
   CourseSlug,
+  CourseUpdate,
   ModuleDetailRead,
   ModuleSummaryRead,
   QuizAnswerItem,
@@ -33,6 +34,7 @@ export interface IsolatedStudentFixture {
 
 export interface HtmlModule1Context {
   readonly course: CourseRead;
+  readonly teacherId: string;
   readonly module: ModuleSummaryRead;
   readonly practicalId: string;
   readonly teacherQuestions: readonly QuizQuestionTeacherRead[];
@@ -70,11 +72,61 @@ export async function fetchCoursesViaApi(
   return (await response.json()) as CourseRead[];
 }
 
+export async function fetchCourseModulesViaApi(
+  request: APIRequestContext,
+  accessToken: string,
+  courseId: string
+): Promise<ModuleSummaryRead[]> {
+  const response = await request.get(
+    resolveApiUrl(`/courses/${courseId}/modules`),
+    {
+      headers: authHeaders(accessToken),
+    }
+  );
+  if (!response.ok()) {
+    const bodyText = await response.text();
+    throw new Error(
+      `GET /courses/${courseId}/modules failed (${response.status()}): ${bodyText}`
+    );
+  }
+  return (await response.json()) as ModuleSummaryRead[];
+}
+
+export async function updateCourseTeacherViaApi(
+  request: APIRequestContext,
+  adminAccessToken: string,
+  courseId: string,
+  teacherId: string
+): Promise<CourseRead> {
+  const payload: CourseUpdate = { teacher_id: teacherId };
+  const response = await request.patch(resolveApiUrl(`/courses/${courseId}`), {
+    headers: authHeaders(adminAccessToken),
+    data: payload,
+  });
+  if (!response.ok()) {
+    const bodyText = await response.text();
+    throw new Error(
+      `PATCH /courses/${courseId} failed (${response.status()}): ${bodyText}`
+    );
+  }
+  return (await response.json()) as CourseRead;
+}
+
 export async function getHtmlModule1Context(
   request: APIRequestContext,
-  teacherAccessToken: string
+  adminAccessToken?: string
 ): Promise<HtmlModule1Context> {
-  const courses = await fetchCoursesViaApi(request, teacherAccessToken);
+  const resolvedAdminToken =
+    adminAccessToken ??
+    (
+      await apiLogin(
+        request,
+        E2E_CREDENTIALS.admin.email,
+        E2E_CREDENTIALS.admin.password
+      )
+    ).access_token;
+
+  const courses = await fetchCoursesViaApi(request, resolvedAdminToken);
   const htmlCourse = courses.find((course) => course.slug === "html");
   if (htmlCourse === undefined) {
     throw new Error(
@@ -82,10 +134,15 @@ export async function getHtmlModule1Context(
     );
   }
 
+  const courseModules = await fetchCourseModulesViaApi(
+    request,
+    resolvedAdminToken,
+    htmlCourse.id
+  );
   const module1 =
-    htmlCourse.modules.find(
+    courseModules.find(
       (mod) => mod.order_index === 1 && mod.practical_id !== null
-    ) ?? htmlCourse.modules.find((mod) => mod.practical_id !== null);
+    ) ?? courseModules.find((mod) => mod.practical_id !== null);
 
   if (module1 === undefined || module1.practical_id === null) {
     throw new Error(
@@ -96,7 +153,7 @@ export async function getHtmlModule1Context(
   const questionsResp = await request.get(
     resolveApiUrl(`/modules/${module1.id}/quiz/questions`),
     {
-      headers: authHeaders(teacherAccessToken),
+      headers: authHeaders(resolvedAdminToken),
     }
   );
   if (!questionsResp.ok()) {
@@ -110,6 +167,7 @@ export async function getHtmlModule1Context(
 
   return {
     course: htmlCourse,
+    teacherId: htmlCourse.teacher_id,
     module: module1,
     practicalId: module1.practical_id,
     teacherQuestions,
@@ -387,14 +445,9 @@ export async function ensureManualGradeAuditLogExists(
     return;
   }
 
-  const teacherTokens = await apiLogin(
-    request,
-    E2E_CREDENTIALS.teacher.email,
-    E2E_CREDENTIALS.teacher.password
-  );
   const htmlModule1 = await getHtmlModule1Context(
     request,
-    teacherTokens.access_token
+    adminTokens.access_token
   );
   const tempStudent = await createIsolatedE2EStudent(request, {
     prefix: "audit",
@@ -421,7 +474,7 @@ export async function ensureManualGradeAuditLogExists(
     );
     await manualGradeSubmissionViaApi(
       request,
-      teacherTokens.access_token,
+      adminTokens.access_token,
       submission.id,
       {
         teacher_score_adjustment: 2,

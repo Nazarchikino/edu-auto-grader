@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { SubmissionRead } from "../src/types/api";
 import {
   E2E_CREDENTIALS,
+  apiGetMe,
   apiLogin,
   authHeaders,
   loginAs,
@@ -9,11 +10,13 @@ import {
   resolveApiUrl,
 } from "./helpers/auth";
 import {
+  type IsolatedStudentFixture,
   buildValidHtmlModule1,
   createIsolatedE2EStudent,
   getHtmlModule1Context,
   passModuleQuizViaApi,
   submitHtmlPracticalViaApi,
+  updateCourseTeacherViaApi,
 } from "./helpers/fixtures";
 
 test.describe("03. Викладач: «Очима студента», Dry-Run тестер та черга перевірки (10+2=12 і lock)", () => {
@@ -21,21 +24,42 @@ test.describe("03. Викладач: «Очима студента», Dry-Run т
     page,
     request,
   }) => {
+    const adminTokens = await apiLogin(
+      request,
+      E2E_CREDENTIALS.admin.email,
+      E2E_CREDENTIALS.admin.password
+    );
     const teacherTokens = await apiLogin(
       request,
       E2E_CREDENTIALS.teacher.email,
       E2E_CREDENTIALS.teacher.password
     );
+    const teacherUser = await apiGetMe(request, teacherTokens.access_token);
     const htmlModule1 = await getHtmlModule1Context(
       request,
-      teacherTokens.access_token
+      adminTokens.access_token
     );
-    const isolatedStudent = await createIsolatedE2EStudent(request, {
-      prefix: "review",
-      courseSlugs: ["html"],
-    });
+    const originalTeacherId = htmlModule1.teacherId;
+
+    let reassignedCourseOwner = false;
+    let isolatedStudentForCleanup: IsolatedStudentFixture | null = null;
 
     try {
+      if (originalTeacherId !== teacherUser.id) {
+        await updateCourseTeacherViaApi(
+          request,
+          adminTokens.access_token,
+          htmlModule1.course.id,
+          teacherUser.id
+        );
+        reassignedCourseOwner = true;
+      }
+
+      const isolatedStudent = await createIsolatedE2EStudent(request, {
+        prefix: "review",
+        courseSlugs: ["html"],
+      });
+      isolatedStudentForCleanup = isolatedStudent;
       // Підготовка свіжої здачі ізольованого студента через API
       const studentTokens = await apiLogin(
         request,
@@ -197,7 +221,25 @@ test.describe("03. Викладач: «Очима студента», Dry-Run т
       );
       await expect(page.getByTestId("html-sandbox")).toHaveCount(0);
     } finally {
-      await isolatedStudent.cleanup();
+      try {
+        if (isolatedStudentForCleanup !== null) {
+          await isolatedStudentForCleanup.cleanup();
+        }
+      } finally {
+        if (reassignedCourseOwner) {
+          const freshAdminTokens = await apiLogin(
+            request,
+            E2E_CREDENTIALS.admin.email,
+            E2E_CREDENTIALS.admin.password
+          );
+          await updateCourseTeacherViaApi(
+            request,
+            freshAdminTokens.access_token,
+            htmlModule1.course.id,
+            originalTeacherId
+          );
+        }
+      }
     }
   });
 });
