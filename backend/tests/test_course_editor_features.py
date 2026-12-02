@@ -8,8 +8,9 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
-from app.core.config import settings
+from app.core.config import COURSE_MEDIA_UPLOADS_SUBDIR, settings
 from app.core.security import hash_password
+from app.main import MEDIA_SECURITY_CSP
 from app.models.course import Course, CourseSlug, Module, Practical, QuizQuestion
 from app.models.progress import QuizAttempt, Submission
 from app.models.user import User, UserRole
@@ -285,10 +286,13 @@ async def test_upload_course_media_raster_magic_bytes_security_and_limits(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Перевіряє POST /courses/{id}/media: PNG/JPEG/GIF/WebP, блок SVG/XSS, 413 і 403."""
-    isolated_media_dir = tmp_path / "course_media"
-    isolated_media_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(settings, "COURSE_MEDIA_DIR", isolated_media_dir)
+    """Перевіряє POST/GET медіа курсу: запис у UPLOADS_DIR, роздачу, Path Traversal, 413 і 403."""
+    isolated_uploads_dir = tmp_path / "isolated_uploads"
+    isolated_uploads_dir.mkdir(parents=True, exist_ok=True)
+    isolated_static_media_dir = tmp_path / "static_course_media"
+    isolated_static_media_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "UPLOADS_DIR", isolated_uploads_dir)
+    monkeypatch.setattr(settings, "COURSE_MEDIA_DIR", isolated_static_media_dir)
 
     teacher = await _get_user_by_email(db_session, "teacher@kpefk.lcloud.in.ua")
     other_teacher = await _create_other_teacher(
@@ -330,7 +334,7 @@ async def test_upload_course_media_raster_magic_bytes_security_and_limits(
     )
     assert fake_png_resp.status_code == 422
 
-    # 4. Валідні PNG, JPEG, GIF, WebP -> 200 і фізичний файл на диску
+    # 4. Валідні PNG, JPEG, GIF, WebP -> 200, збереження в UPLOADS_DIR/course_media/<slug>/ і GET
     for fname, raw_bytes, mime in (
         ("screenshot.png", MINIMAL_VALID_PNG, "image/png"),
         ("photo.jpg", MINIMAL_VALID_JPEG, "image/jpeg"),
@@ -348,16 +352,64 @@ async def test_upload_course_media_raster_magic_bytes_security_and_limits(
         assert data["url"].startswith(expected_prefix)
         assert data["markdown"] == f"![Ілюстрація]({data['url']})"
         assert data["size_bytes"] == len(raw_bytes)
+
         disk_file = (
-            isolated_media_dir
+            isolated_uploads_dir
+            / COURSE_MEDIA_UPLOADS_SUBDIR
             / word_course.slug.value
-            / "uploads"
             / data["filename"]
         )
         assert disk_file.is_file()
         assert disk_file.read_bytes() == raw_bytes
 
-    # 5. Перевищення MAX_COURSE_MEDIA_UPLOAD_BYTES -> 413
+        legacy_static_file = (
+            isolated_static_media_dir
+            / word_course.slug.value
+            / "uploads"
+            / data["filename"]
+        )
+        assert not legacy_static_file.exists()
+
+        served_resp = await async_client.get(data["url"])
+        assert served_resp.status_code == 200
+        assert served_resp.content == raw_bytes
+        assert served_resp.headers.get("content-type", "").startswith(mime)
+        assert served_resp.headers.get("x-content-type-options") == "nosniff"
+        assert served_resp.headers.get("content-security-policy") == MEDIA_SECURITY_CSP
+
+        head_resp = await async_client.head(data["url"])
+        assert head_resp.status_code == 200
+        assert head_resp.headers.get("x-content-type-options") == "nosniff"
+
+    # 5. Відсутній завантажений медіафайл -> 404
+    missing_media_resp = await async_client.get(
+        f"/media/courses/{word_course.slug.value}/uploads/does-not-exist.png"
+    )
+    assert missing_media_resp.status_code == 404
+
+    # 6. Захист від Path Traversal (../ та URL-кодовані варіанти) -> 400 або 404
+    (isolated_uploads_dir / "secret.txt").write_bytes(b"TOP_SECRET_UPLOADS")
+    (isolated_uploads_dir / COURSE_MEDIA_UPLOADS_SUBDIR / "secret.txt").write_bytes(
+        b"PARENT_SECRET_MEDIA"
+    )
+    for traversal_url in (
+        f"/media/courses/{word_course.slug.value}/uploads/../../secret.txt",
+        f"/media/courses/{word_course.slug.value}/uploads/..%2F..%2Fsecret.txt",
+        f"/media/courses/{word_course.slug.value}/uploads/%2e%2e%2fsecret.txt",
+        f"/media/courses/{word_course.slug.value}/uploads/..%5C..%5Csecret.txt",
+        "/media/courses/%2e%2e/uploads/secret.txt",
+    ):
+        traversal_resp = await async_client.get(traversal_url)
+        assert traversal_resp.status_code in {400, 404}, traversal_url
+        assert b"TOP_SECRET_UPLOADS" not in traversal_resp.content
+        assert b"PARENT_SECRET_MEDIA" not in traversal_resp.content
+
+    # 7. Вбудовані статичні картинки курсів продовжують віддаватися через StaticFiles
+    static_resp = await async_client.get("/media/courses/access/lectures/1.5.png")
+    assert static_resp.status_code == 200
+    assert static_resp.headers.get("x-content-type-options") == "nosniff"
+
+    # 8. Перевищення MAX_COURSE_MEDIA_UPLOAD_BYTES -> 413
     monkeypatch.setattr(settings, "MAX_COURSE_MEDIA_UPLOAD_BYTES", 64)
     oversized_png = MINIMAL_VALID_PNG + (b"\x00" * 128)
     too_large_resp = await async_client.post(

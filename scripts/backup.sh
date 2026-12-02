@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Daily backup script for Edu Auto Grader (PostgreSQL custom dump + uploads archive).
 # Targets the isolated production Compose project (edu-auto-grader-prod) and its
-# postgres_data_prod (/var/lib/postgresql/data) and uploads_data_prod (/app/uploads) volumes.
+# postgres_data_prod (/var/lib/postgresql/data) and uploads_data_prod (/app/uploads:
+# student submissions, templates/, and teacher-uploaded course_media/) volumes.
 # Usage:
 #   ./scripts/backup.sh
 #   RETENTION_BACKUP_DAYS=30 BACKUP_DIR=/var/backups/edu-auto-grader ./scripts/backup.sh
@@ -41,6 +42,8 @@ if [[ ! -s "${DB_BACKUP_FILE}" ]]; then
   exit 1
 fi
 
+# Archives the entire uploads_data_prod volume (/app/uploads), including student
+# submissions, practical templates (templates/), and uploaded lecture media (course_media/).
 docker compose "${COMPOSE_ARGS[@]}" exec -T backend \
   tar -czf - -C /app uploads \
   > "${UPLOADS_BACKUP_FILE}"

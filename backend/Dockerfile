@@ -23,8 +23,8 @@ COPY app ./app
 COPY content ./content
 
 RUN pip install --no-cache-dir -e . \
-    && mkdir -p /app/uploads /app/content/media \
-    && chown -R appuser:appuser /app/uploads /app/content/media
+    && mkdir -p /app/uploads/templates /app/uploads/course_media /app/content/media \
+    && chown -R appuser:appuser /app/uploads
 
 USER appuser
 

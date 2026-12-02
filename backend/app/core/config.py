@@ -10,6 +10,7 @@ _PROJECT_ROOT: Path = _BACKEND_ROOT.parent
 
 DEFAULT_JWT_SECRET_KEY: str = "change-me-in-production-super-secret-jwt-key-32b"
 MIN_PRODUCTION_JWT_SECRET_LENGTH: int = 32
+COURSE_MEDIA_UPLOADS_SUBDIR: str = "course_media"
 
 
 def _resolve_backend_path(raw_path: Path) -> Path:

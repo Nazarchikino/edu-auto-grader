@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,7 +9,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.deps import get_db
 from app.api.v1.router import api_router
-from app.core.config import settings
+from app.core.config import COURSE_MEDIA_UPLOADS_SUBDIR, settings
 from app.core.exceptions import DomainError
 from app.services.retention_service import run_periodic_retention_cleanup
 
@@ -28,6 +29,14 @@ MEDIA_SECURITY_CSP: str = (
 MEDIA_PDF_SECURITY_CSP: str = (
     "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
 )
+_SAFE_COURSE_SLUG_RE: re.Pattern[str] = re.compile(r"^[a-z0-9_-]+$")
+_COURSE_MEDIA_CONTENT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
 
 
 class MediaSecurityHeadersMiddleware:
@@ -60,6 +69,65 @@ class MediaSecurityHeadersMiddleware:
             await send(message)
 
         await self._app(scope, receive, _send_with_media_headers)
+
+
+def _resolve_uploaded_course_media_file(
+    *,
+    uploads_dir: Path,
+    course_slug: str,
+    filename: str,
+) -> Path | None:
+    """Безпечно резолвить завантажену ілюстрацію в `UPLOADS_DIR/course_media/<slug>/<filename>`."""
+    if not _SAFE_COURSE_SLUG_RE.fullmatch(course_slug):
+        raise DomainError(
+            "Некоректний ідентифікатор курсу для медіафайлу.",
+            code="INVALID_MEDIA_PATH",
+            status_code=400,
+        )
+
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or "\x00" in filename
+        or filename in {".", ".."}
+        or ".." in filename
+        or Path(filename).name != filename
+    ):
+        raise DomainError(
+            "Некоректний шлях до медіафайлу курсу.",
+            code="INVALID_MEDIA_PATH",
+            status_code=400,
+        )
+
+    uploads_root = uploads_dir.resolve()
+    media_root = (uploads_root / COURSE_MEDIA_UPLOADS_SUBDIR).resolve()
+    if media_root == uploads_root or not media_root.is_relative_to(uploads_root):
+        raise DomainError(
+            "Некоректний шлях до каталогу медіафайлів.",
+            code="INVALID_MEDIA_PATH",
+            status_code=400,
+        )
+
+    course_dir = (media_root / course_slug).resolve()
+    if course_dir.parent != media_root or not course_dir.is_relative_to(media_root):
+        raise DomainError(
+            "Некоректний шлях до каталогу медіафайлів курсу.",
+            code="INVALID_MEDIA_PATH",
+            status_code=400,
+        )
+
+    candidate = (course_dir / filename).resolve()
+    if candidate.parent != course_dir or not candidate.is_relative_to(course_dir):
+        raise DomainError(
+            "Некоректний шлях до медіафайлу курсу.",
+            code="INVALID_MEDIA_PATH",
+            status_code=400,
+        )
+
+    if not candidate.is_file():
+        return None
+    return candidate
 
 
 def _check_uploads_dir_writable(upload_dir: Path) -> tuple[bool, str | None]:
@@ -129,6 +197,37 @@ def create_application() -> FastAPI:
         )
 
     application.include_router(api_router, prefix=settings.API_V1_STR)
+
+    @application.api_route(
+        "/media/courses/{course_slug}/uploads/{filename:path}",
+        methods=["GET", "HEAD"],
+        include_in_schema=False,
+    )
+    async def serve_uploaded_course_media(
+        course_slug: str,
+        filename: str,
+    ) -> FileResponse:
+        """Віддає завантажену викладачем ілюстрацію лекції з `UPLOADS_DIR/course_media/`."""
+        file_path = await run_in_threadpool(
+            _resolve_uploaded_course_media_file,
+            uploads_dir=settings.UPLOADS_DIR,
+            course_slug=course_slug,
+            filename=filename,
+        )
+        if file_path is None:
+            raise DomainError(
+                "Медіафайл курсу не знайдено.",
+                code="MEDIA_FILE_NOT_FOUND",
+                status_code=404,
+            )
+
+        media_type = _COURSE_MEDIA_CONTENT_TYPES.get(file_path.suffix.lower())
+        return FileResponse(
+            path=file_path,
+            media_type=media_type,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
+
     application.mount(
         "/media/courses",
         StaticFiles(directory=settings.COURSE_MEDIA_DIR, check_dir=False),
